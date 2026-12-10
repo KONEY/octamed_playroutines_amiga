@@ -22,6 +22,73 @@ SPLIT_RELOCS	EQU	0	; Samples are expected at label MED_SAMPLES so all the rest c
 DISPLAY_RASTER_USAGE	EQU	1	; Measure rasterlines used by each _IntHandler pass (MED_RASTER_*)
 ; #### KONEY ####
 
+; #### OPTIM ####
+; Speed optimizations for plain 68000, see OPTIMIZINGS.MD for details.
+; OPTIM_GLOBAL is the master switch: every OPTIM_ flag below is multiplied
+; by it, so 0 = all optimizations off (original code), 1 = each flag uses
+; its own value. Set a single flag's value to 0 to exclude only that one.
+OPTIM_GLOBAL	EQU	0	; 0 = all OPTIM_ off | 1 = use values below
+
+; 1. DMA wait (_Wait1line/_StartDMA) - by far the biggest cost.
+; The loop counts beam position changes, not time: on 68000 ~27 lines
+; busy-waited (SYNTH=1) on every tick where a note triggers, under 1 line
+; on fast CPUs (maybe the cause of the README Vampire pitch bug).
+; 0 = original busy-wait
+; 1 = wait a fixed time in rasterlines (VHPOSR), same on every CPU
+; 2 = no wait: DMA on at end of tick N, loop ptr/len written at tick N+1
+;     (a one-shot sample shorter than one frame may replay its start once)
+; In both modes, DMA stop is moved early so processing overlaps the wait.
+OPTIM_DMA_WAIT	EQU	OPTIM_GLOBAL*1
+OPTIM_DMA_WAIT_LINES	EQU	4	; lines to wait in mode 1 (typ. 2-5, tune by ear)
+
+; 2. Compute once per row what only changes once per row.
+; DoFX calls GetBlockAddr/StoreBlockDims/GetCmdPointer (with MULU) on every
+; tick: cache cmd pointers in AdvSngPtr (~250-350 cycles/tick). DoPreFXLoop
+; reuses the note pointer from GetNoteDataAddr (page 0 cmd = note+2).
+; MULU numtracks becomes LSL.W #4: needs every block to have exactly 4 tracks.
+OPTIM_CACHE_ROW_PTRS	EQU	OPTIM_GLOBAL*1
+
+; 3. Remove DIVU (~140 cycles) from per-tick effects.
+; Arpeggio DIVU #3 -> modulo-3 table, retrigger 1F -> per-track countdown,
+; triplets FF4/FF5 -> tempo2/3 computed when tempo2 changes (cmd 09).
+OPTIM_NO_DIVU	EQU	OPTIM_GLOBAL*1
+
+; 4. Skip empty effect slots before dispatching ChannelFX.
+; An empty slot costs ~80 cycles (~320/tick for 4 tracks): test cmd+data
+; word and trk_fxtype first, drop the redundant BGT.S in DoFX.
+OPTIM_SKIP_EMPTY_FX	EQU	OPTIM_GLOBAL*1
+
+; 5. Interrupt entry/exit.
+; Do the early-exit checks (bpm counter, no module, stopped) before MOVEM.
+; With exec (VBLANK/CIAB=1) D0/D1/A0/A1/A5/A6 are scratch: save only
+; D2-D7/A2-A4 (~32 cycles). Full save kept when _IntHandler is called
+; directly (VBLANK=0 and CIAB=0), which also avoids exec dispatch overhead.
+OPTIM_INT_ENTRY	EQU	OPTIM_GLOBAL*1
+
+; 6. Smaller savings, worth having when combined.
+; 6a. Unroll the 4-track loops with a fixed T03SZ step instead of (A1)+
+;     and CMP.W numtracks-DB(A6),D7 (~20-30 cycles/iteration); inline the
+;     four BSR .pushnewvals in _StartDMA.
+OPTIM_UNROLL_TRACKS	EQU	OPTIM_GLOBAL*1
+; 6b. Access MED_SONG_POS, MED_BLOCK_LINE, MED_STEPSEQ_POS, MED_TRK_0_INST,
+;     MED_TRK_0_COUNT as xxx-DB(A6) instead of absolute long (~4 cycles each).
+OPTIM_DB_RELATIVE	EQU	OPTIM_GLOBAL*1
+; 6c. Instrument tracking: MOVE.L instead of single-register MOVEM, and
+;     MOVE.B D3,(A2) / MOVE.B D0,1(A2) instead of (A2)+ ... SUBQ #1,A2.
+OPTIM_INSTR_TRACKING	EQU	OPTIM_GLOBAL*1
+; 6d. Note loop: don't push/pop A1 for every note played, use a register
+;     _PlayNote doesn't touch or reload the pointer from D7.
+OPTIM_NOTE_LOOP_REGS	EQU	OPTIM_GLOBAL*1
+; 6e. UpdatePerVol: drop the MOVEQ #0,D0, only a byte is written.
+OPTIM_UPDATEPERVOL	EQU	OPTIM_GLOBAL*1
+; 6f. Replace MULU/MULS in synth volume and vibrato/tremolo with lookups:
+;     65x65 byte volume table (~4 KB) and pre-scaled sine tables.
+OPTIM_MUL_TABLES	EQU	OPTIM_GLOBAL*1
+; 6g. Fixed module format: the CMP.B #'2',3(A2) checks become compile-time.
+;     0 = detect at runtime (original) | 1 = MMD0/MMD1 only | 2 = MMD2 only
+OPTIM_FIXED_FORMAT	EQU	OPTIM_GLOBAL*0
+; #### OPTIM ####
+
 ;****** Timing control ******
 VBLANK		EQU	1	;1 = use VBlank interrupt (when absolutely necessary)
 CIAB		EQU	0	;1 = use CIA timers (default)
