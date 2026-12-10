@@ -19,7 +19,7 @@ SONG_POS_TRACKING	EQU	1	; Keep track of song position in MED_SONG_POS
 BLOCK_LINE_TRACKING	EQU	1	; Keep track of block line in MED_BLOCK_LINE
 INSTR_TRACKING	EQU	1	; Tracks instruments#, notes and levels for each track
 SPLIT_RELOCS	EQU	0	; Samples are expected at label MED_SAMPLES so all the rest can be in fast ram
-DISPLAY_RASTER_USAGE	EQU	1	; Measure rasterlines used by each _IntHandler pass (MED_RASTER_*)
+SHOW_RASTER_USAGE	EQU	1	; Measure rasterlines used by each _IntHandler pass (MED_RASTER_*)
 ; #### KONEY ####
 
 ;****** Timing control ******

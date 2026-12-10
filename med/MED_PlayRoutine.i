@@ -801,7 +801,7 @@ sinetable:	DC.B	0,25,49,71,90,106,117,125,127,125,117,106,90,71,49
 		EVEN
 
 _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
-	IFNE DISPLAY_RASTER_USAGE
+	IFNE SHOW_RASTER_USAGE
 		MOVE.L	$DFF004,MED_RASTER_T0	; VPOSR+VHPOSR at entry | KONEY
 	ENDC
 		MOVEM.L	D2-D7/A2-A6,-(SP)
@@ -975,7 +975,7 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 		BSR	_StartDMA			;turn on DMA
 		.plr_exit:
 		MOVEM.L	(SP)+,D2-D7/A2-A6
-	IFNE DISPLAY_RASTER_USAGE
+	IFNE SHOW_RASTER_USAGE
 		MOVE.L	$DFF004,D0		; VPOSR+VHPOSR at exit | KONEY
 		BSR.S	_RasterUsageEnd
 	ENDC
@@ -984,7 +984,7 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 	ENDC
 		RTS
 
-	IFNE DISPLAY_RASTER_USAGE
+	IFNE SHOW_RASTER_USAGE
 ; -------- _RasterUsageEnd: rasterlines used by this pass ---------------
 ; Measures elapsed time, not absolute position, so it works whatever the
 ; start vpos is (CIA timing). Masking VPOSR:VHPOSR with $1FFFF gives
@@ -2824,7 +2824,7 @@ MED_BLOCK_LINE:	DC.W 0		; Line of block
 	IFNE STEP_SEQ
 MED_STEPSEQ_POS:	DC.W -1		; Pos of the step sequencer 0-15 | FIX for start=1
 	ENDC
-	IFNE DISPLAY_RASTER_USAGE
+	IFNE SHOW_RASTER_USAGE
 RASTER_FRAME_LINES	EQU 313		; PAL lines per frame (NTSC: 263)
 ; All values are rasterlines in 8.8 fixed point ($0180 = 1.5 lines)
 MED_RASTER_LAST:	DC.W 0		; last pass

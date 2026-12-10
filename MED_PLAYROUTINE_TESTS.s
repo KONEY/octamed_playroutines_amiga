@@ -12,7 +12,7 @@
 WI	EQU 320		;screen width, height, depth
 HE	EQU 256
 BPLS	EQU 1		;handy values:
-	IFNE DISPLAY_RASTER_USAGE
+	IFNE SHOW_RASTER_USAGE
 RASTER_BAR_X0	EQU $41		; copper HP byte of bar start (left of display)
 RASTER_BAR_MAX	EQU 80		; max lines shown ($41+80*2 = $E1)
 RASTER_BAR_SIZE	EQU 32		; bytes of copper per bar (2 rows)
@@ -226,7 +226,7 @@ MainLoop:
 	BSR.W	__SET_SEQUENCER_LEDS
 	ENDC
 
-	IFNE DISPLAY_RASTER_USAGE
+	IFNE SHOW_RASTER_USAGE
 	BTST	#6,$BFE001		; LMB resets peak
 	BNE.S	.keepPeak
 	CLR.W	MED_RASTER_PEAK
@@ -413,7 +413,7 @@ __SET_SEQUENCER_LEDS:
 	RTS
 	ENDC
 
-	IFNE DISPLAY_RASTER_USAGE
+	IFNE SHOW_RASTER_USAGE
 __SET_RASTER_BAR:			; D0 = lines 8.8, A0 = bar in copper -> A0 next bar
 	ADD.W	#$80,D0		; round to nearest line
 	BCC.S	.noOvf
@@ -606,7 +606,7 @@ Copper:
 
 	DC.W $FFDF,$FFFE		; allow VPOS>$ff
 
-	IFNE DISPLAY_RASTER_USAGE
+	IFNE SHOW_RASTER_USAGE
 	; Raster usage meter in the bottom border: 1 step (4 lores px) = 1 line
 	; ruler tick every 10 lines, then bars LAST (red), AVG (yellow), PEAK (orange)
 	.RasterRuler:
