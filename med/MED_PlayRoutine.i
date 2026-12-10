@@ -278,7 +278,7 @@ _PlayNote:	;D7(w) = trk #, D1 = note #, D3(w) = instr # A3 = ADDr of instr
 		ADD.W	D3,D3
 		MOVE.L	0(A0,D3.W),D5		;get ADDress of instrument
 	IFNE CHECK
-		BEQ.W	pnote_RTS			; NO!!!
+		BEQ.W	.pnote_RTS			; NO!!!
 	ENDC
 	; -------- ADD TRANSPOSE -------------------------------------------------
 		.inmem:
@@ -314,7 +314,7 @@ _PlayNote:	;D7(w) = trk #, D1 = note #, D3(w) = instr # A3 = ADDr of instr
 	; -------- SET SOME AMIGA-CHANNEL PARAMETERS -----------------------------
 	IFNE CHECK
 		CMP.W	#4,D7			;track > 3???
-		BGE.W	pnote_RTS			;no Amiga instruments here!!!
+		BGE.W	.pnote_RTS			;no Amiga instruments here!!!
 	ENDC
 	; hANDle decay (for tracks 0 - 3 only!!)
 	IFNE HOLD
