@@ -12,6 +12,21 @@
 WI	EQU 320		;screen width, height, depth
 HE	EQU 256
 BPLS	EQU 1		;handy values:
+	IFNE DISPLAY_RASTER_USAGE
+RASTER_BAR_X0	EQU $41		; copper HP byte of bar start (left of display)
+RASTER_BAR_MAX	EQU 80		; max lines shown ($41+80*2 = $E1)
+RASTER_BAR_SIZE	EQU 32		; bytes of copper per bar (2 rows)
+RASTER_BAR_ROWS	MACRO		; \1 = VP (after $FFDF wait), \2 = color
+	DC.W (\1<<8)+RASTER_BAR_X0,$FFFE
+	DC.W $0180,\2
+	DC.W (\1<<8)+RASTER_BAR_X0,$FFFE	; HP byte patched (offset 9)
+	DC.W $0180,$0111
+	DC.W ((\1+1)<<8)+RASTER_BAR_X0,$FFFE
+	DC.W $0180,\2
+	DC.W ((\1+1)<<8)+RASTER_BAR_X0,$FFFE	; HP byte patched (offset 25)
+	DC.W $0180,$0111
+	ENDM
+	ENDC
 BYPL	EQU WI/16*2	;byte-width of 1 bitplane line (40)
 BWID	EQU BPLS*BYPL	;byte-width of 1 pixel line (all bpls)
 
@@ -211,6 +226,20 @@ MainLoop:
 	BSR.W	__SET_SEQUENCER_LEDS
 	ENDC
 
+	IFNE DISPLAY_RASTER_USAGE
+	BTST	#6,$BFE001		; LMB resets peak
+	BNE.S	.keepPeak
+	CLR.W	MED_RASTER_PEAK
+	.keepPeak:
+	LEA	Copper\.RasterBars,A0
+	MOVE.W	MED_RASTER_LAST,D0
+	BSR.W	__SET_RASTER_BAR
+	MOVE.W	MED_RASTER_AVG,D0
+	BSR.W	__SET_RASTER_BAR
+	MOVE.W	MED_RASTER_PEAK,D0
+	BSR.W	__SET_RASTER_BAR
+	ENDC
+
 	;## DEBUG VALUES ##
 	MOVE.L	AUDIOCHLEV_0,D0
 	MOVE.L	AUDIOCHLEV_2,D1
@@ -381,6 +410,25 @@ __SET_SEQUENCER_LEDS:
 	MOVE.B	(A0,D0.W),LED_ON\.HPOS
 	LEA	SEQ_POS_OFF,A0
 	MOVE.B	(A0,D0.W),LED_OFF\.HPOS
+	RTS
+	ENDC
+
+	IFNE DISPLAY_RASTER_USAGE
+__SET_RASTER_BAR:			; D0 = lines 8.8, A0 = bar in copper -> A0 next bar
+	ADD.W	#$80,D0		; round to nearest line
+	BCC.S	.noOvf
+	MOVE.W	#$FFFF,D0
+	.noOvf:
+	LSR.W	#8,D0
+	CMP.W	#RASTER_BAR_MAX,D0
+	BLS.S	.inRange
+	MOVEQ	#RASTER_BAR_MAX,D0
+	.inRange:
+	ADD.W	D0,D0		; 1 copper step = 2 HP units
+	ADD.W	#RASTER_BAR_X0,D0
+	MOVE.B	D0,9(A0)		; bar end, row 1
+	MOVE.B	D0,25(A0)		; bar end, row 2
+	LEA	RASTER_BAR_SIZE(A0),A0
 	RTS
 	ENDC
 
@@ -557,6 +605,24 @@ Copper:
 	DC.W $0182,$0FFF
 
 	DC.W $FFDF,$FFFE		; allow VPOS>$ff
+
+	IFNE DISPLAY_RASTER_USAGE
+	; Raster usage meter in the bottom border: 1 step (4 lores px) = 1 line
+	; ruler tick every 10 lines, then bars LAST (red), AVG (yellow), PEAK (orange)
+	.RasterRuler:
+RTX	SET RASTER_BAR_X0
+	REPT 9
+	DC.W $2D00+RTX,$FFFE
+	DC.W $0180,$0888
+	DC.W $2D00+RTX+2,$FFFE
+	DC.W $0180,$0111
+RTX	SET RTX+20
+	ENDR
+	.RasterBars:
+	RASTER_BAR_ROWS $2F,$0F00	; LAST
+	RASTER_BAR_ROWS $32,$0FF0	; AVG
+	RASTER_BAR_ROWS $35,$0F80	; PEAK
+	ENDC
 
 	DC.W $3501,$FF00		; ## RASTER END ## #$12C?
 	;DC.W $009A,$0010		; CLEAR RASTER BUSY FLAG

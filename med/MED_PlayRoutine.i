@@ -801,6 +801,9 @@ sinetable:	DC.B	0,25,49,71,90,106,117,125,127,125,117,106,90,71,49
 		EVEN
 
 _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
+	IFNE DISPLAY_RASTER_USAGE
+		MOVE.L	$DFF004,MED_RASTER_T0	; VPOSR+VHPOSR at entry | KONEY
+	ENDC
 		MOVEM.L	D2-D7/A2-A6,-(SP)
 	IFNE CIAB|VBLANK
 		MOVEA.L	A1,A6			;get data base ADDress (int_Data)
@@ -972,10 +975,40 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 		BSR	_StartDMA			;turn on DMA
 		.plr_exit:
 		MOVEM.L	(SP)+,D2-D7/A2-A6
+	IFNE DISPLAY_RASTER_USAGE
+		MOVE.L	$DFF004,D0		; VPOSR+VHPOSR at exit | KONEY
+		BSR.S	_RasterUsageEnd
+	ENDC
 	IFNE VBLANK
 		MOVEQ	#0,D0
 	ENDC
 		RTS
+
+	IFNE DISPLAY_RASTER_USAGE
+; -------- _RasterUsageEnd: rasterlines used by this pass ---------------
+; Measures elapsed time, not absolute position, so it works whatever the
+; start vpos is (CIA timing). Masking VPOSR:VHPOSR with $1FFFF gives
+; V8-V0:H8-H1 = vpos*256+hpos, so the difference is already 8.8 fixed
+; point lines (hpos only reaches $E3, error < 0.12 line). No MUL/DIV.
+; args:	D0 = VPOSR:VHPOSR read at exit	scratches: D0, D1
+_RasterUsageEnd:
+		MOVE.L	MED_RASTER_T0,D1
+		AND.L	#$1FFFF,D0
+		AND.L	#$1FFFF,D1
+		SUB.L	D1,D0
+		BPL.S	.nowrap
+		ADD.L	#RASTER_FRAME_LINES<<8,D0	; crossed end of frame
+		.nowrap:
+		MOVE.W	D0,MED_RASTER_LAST
+		CMP.W	MED_RASTER_PEAK,D0
+		BLS.S	.nopeak
+		MOVE.W	D0,MED_RASTER_PEAK
+		.nopeak:
+		SUB.W	MED_RASTER_AVG,D0		; avg += (last-avg)/16
+		ASR.W	#4,D0
+		ADD.W	D0,MED_RASTER_AVG
+		RTS
+	ENDC
 
 	; AND advance song pointers
 AdvSngPtr:
@@ -2790,6 +2823,14 @@ MED_BLOCK_LINE:	DC.W 0		; Line of block
 	ENDC
 	IFNE STEP_SEQ
 MED_STEPSEQ_POS:	DC.W -1		; Pos of the step sequencer 0-15 | FIX for start=1
+	ENDC
+	IFNE DISPLAY_RASTER_USAGE
+RASTER_FRAME_LINES	EQU 313		; PAL lines per frame (NTSC: 263)
+; All values are rasterlines in 8.8 fixed point ($0180 = 1.5 lines)
+MED_RASTER_LAST:	DC.W 0		; last pass
+MED_RASTER_AVG:	DC.W 0		; moving average (~16 passes)
+MED_RASTER_PEAK:	DC.W 0		; highest seen, clear it to reset
+MED_RASTER_T0:	DC.L 0		; VPOSR:VHPOSR at entry (internal)
 	ENDC
 ; ##### KONEY MOD ######
 ; Fields in struct InstrExt (easier to access this way rather than
