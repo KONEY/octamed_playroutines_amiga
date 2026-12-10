@@ -302,6 +302,10 @@ _PlayNote:	;D7(w) = trk #, D1 = note #, D3(w) = instr # A3 = ADDr of instr
 	ENDC
 		.StpDMA:
 		MOVE.W	D4,$dff096		;stop this channel (DMAcon)
+	IFNE OPTM_DMA_WAIT
+		MOVE.L	$dff004,DMAoffpos-DB(A6)	;time-stamp the stop | OPTM
+		ST	DMAoffpend-DB(A6)		;_StartDMA must wait | OPTM
+	ENDC
 		.noStpDMA:
 	IFNE SYNTH
 		CLR.L	trk_synthptr(A5)
@@ -799,11 +803,149 @@ sinetable:	DC.B	0,25,49,71,90,106,117,125,127,125,117,106,90,71,49
 		DC.B	25,0,-25,-49,-71,-90,-106,-117,-125,-127,-125,-117
 		DC.B	-106,-90,-71,-49,-25,0
 		EVEN
+	IFNE OPTM_NO_DIVU
+mod3tab:	REPT	86			;i mod 3, i = 0..255 | OPTM
+		DC.B	0,1,2
+		ENDR
+div3tab:	;i / 3, i = 0..255 | OPTM
+OPTDIV3	SET	0
+		REPT	86
+		DC.B	OPTDIV3,OPTDIV3,OPTDIV3
+OPTDIV3	SET	OPTDIV3+1
+		ENDR
+		EVEN
+	ENDC
+
+	IFNE OPTM_UNROLL_TRACKS
+; -------- OPTM_UNROLL_TRACKS: one track of the loops below, \1 = track # --
+; _IntHandler read notes (was .plr_loop0), A3 = note data, D5 = MMD1 flag | OPTM
+OPT_RDTRK:	MACRO
+		LEA	t03d+\1*T03SZ-DB(A6),A5	;this track's struct | OPTM
+		MOVEQ	#0,D3
+	IFNE PLAYMMD0
+		TST.B	D5
+		BNE.S	.plr_mmd1_1\@
+		MOVE.B	(A3)+,D0
+		MOVE.B	(A3),D3
+		ADDQ.L	#2,A3
+		LSR.B	#4,D3
+		BCLR	#7,D0
+		BEQ.S	.plr_bseti4\@
+		BSET	#4,D3
+		.plr_bseti4\@:
+		BCLR	#6,D0
+		BEQ.S	.plr_bseti5\@
+		BSET	#5,D3
+		.plr_bseti5\@:
+		MOVE.B	D0,trk_currnote(A5)
+		BEQ.S	.plr_nngok\@
+		MOVE.B	D0,(A5)
+		BRA.S	.plr_nngok\@
+		.plr_mmd1_1\@:
+	ENDC
+		MOVE.B	(A3)+,D0			;get the number of this note
+		BPL.S	.plr_nothinote\@
+		MOVEQ	#0,D0
+		.plr_nothinote\@:
+		MOVE.B	D0,trk_currnote(A5)
+		BEQ.S	.plr_nosetprevn\@
+		MOVE.B	D0,(A5)
+		.plr_nosetprevn\@:
+		MOVE.B	(A3),D3			;instrument number
+		ADDQ.L	#3,A3			;adv. to next track
+		.plr_nngok\@:
+		AND.W	#$3F,D3
+		BEQ.S	.noinstnum\@
+	IFNE INSTR_TRACKING
+		MOVE.B	D3,MED_TRK_0_INST+2*\1-DB(A6)	;TRACK INSTR# | OPTM
+		MOVE.B	D0,MED_TRK_0_INST+2*\1+1-DB(A6)	;TRACK NOTE | OPTM
+	ENDC
+		SUBQ.B	#1,D3
+		MOVE.B	D3,trk_previnstr(A5)	;remember instr. number!
+		MOVE.W	D3,D0
+		ASL.W	#3,D3
+		LEA	0(A4,D3.W),A0		;A0 contains now ADDress of it
+		MOVE.L	A0,trk_previnstra(A5)
+		MOVE.B	inst_svol(A0),trk_prevvol(A5)	;vol of this instr
+		MOVE.B	inst_strans(A0),trk_stransp(A5)
+		LEA	holdvals-DB(A6),A0
+		ADDA.W	D0,A0
+	IFNE HOLD
+		MOVE.B	(A0),trk_inithold(A5)	;hold
+		MOVE.B	63(A0),trk_initdecay(A5)	;decay
+	ENDC
+		MOVE.B	2*63(A0),trk_finetune(A5)	;finetune
+		MOVE.B	6*63(A0),trk_outputdev(A5)	;output dev
+		CLR.W	trk_soffset(A5)		;sample offset
+		CLR.B	trk_miscflags(A5)		;misc.
+		.noinstnum\@:
+		ENDM
+; _IntHandler play notes (was .plr_loop2) | OPTM
+OPT_PLAYTRK:	MACRO
+		LEA	t03d+\1*T03SZ-DB(A6),A5	;this track's struct | OPTM
+		TST.B	trk_fxtype(A5)
+		BNE.S	.plr_loop2_end\@
+		MOVE.B	trk_currnote(A5),D1
+		BEQ.S	.plr_loop2_end\@
+		MOVEQ	#\1,D7			;track # for _PlayNote | OPTM
+		EXT.W	D1
+		MOVEQ	#0,D3
+		MOVE.B	trk_previnstr(A5),D3		;instr #
+		MOVEA.L	trk_previnstra(A5),A3		;instr data ADDress
+		MOVE.B	trk_inithold(A5),trk_noteoffcnt(A5)	;initialize hold
+		BNE.S	.plr_nohold0\@			;not 0 -> OK
+		ST	trk_noteoffcnt(A5)			;0 -> hold = 0xff (-1)
+		.plr_nohold0\@:
+		BSR	_PlayNote				;play it
+		.plr_loop2_end\@:
+		ENDM
+	ENDC
 
 _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 	IFNE DISPLAY_RASTER_USAGE
 		MOVE.L	$DFF004,MED_RASTER_T0	; VPOSR+VHPOSR at entry | KONEY
 	ENDC
+	; -------- OPTM: DB in A1 before saving regs (D0/D1/A0/A1 are scratch)
+	IFEQ CIAB|VBLANK			;(else A1 = is_Data = DB already)
+	IFNE OPTM_INT_ENTRY
+		LEA	DB,A1			;early checks need DB | OPTM
+	ENDC
+	IFEQ OPTM_INT_ENTRY
+	IFEQ OPTM_DMA_WAIT-2
+		LEA	DB,A1			;loop vals push needs DB | OPTM
+	ENDC
+	ENDC
+	ENDC
+	IFEQ OPTM_DMA_WAIT-2
+		MOVE.W	DMApending-DB(A1),D0	;channels started last tick | OPTM
+		BEQ.S	.IH_nopush
+		CLR.W	DMApending-DB(A1)
+		BSR	_PushLoopVals		;write their loop ptr/len | OPTM
+		.IH_nopush:
+	ENDC
+	IFNE OPTM_INT_ENTRY
+	; -------- OPTM: early-exit checks before saving registers
+		TST.B	bpmcounter-DB(A1)
+		BMI.S	.IH_nobpm
+		SUBQ.B	#1,bpmcounter-DB(A1)
+		BGT.W	.plr_quickexit		;not yet | OPTM
+		MOVE.B	#4,bpmcounter-DB(A1)
+		.IH_nobpm:
+		MOVE.L	_module-DB(A1),D0
+		BEQ.W	.plr_quickexit		;no module | OPTM
+		MOVEA.L	D0,A0
+		TST.W	mmd_pstate(A0)
+		BEQ.W	.plr_quickexit		;stopped | OPTM
+	IFNE CIAB|VBLANK
+		MOVEM.L	D2-D7/A2-A4,-(SP)		;exec: A5/A6 are scratch | OPTM
+	ENDC
+	IFEQ CIAB|VBLANK
+		MOVEM.L	D2-D7/A2-A6,-(SP)		;direct call: save all | OPTM
+	ENDC
+		MOVEA.L	A1,A6			;data base ADDress | OPTM
+		MOVEA.L	A0,A2			;module | OPTM
+	ENDC
+	IFEQ OPTM_INT_ENTRY
 		MOVEM.L	D2-D7/A2-A6,-(SP)
 	IFNE CIAB|VBLANK
 		MOVEA.L	A1,A6			;get data base ADDress (int_Data)
@@ -824,6 +966,7 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 		BEQ.W	.plr_exit
 		TST.W	mmd_pstate(A2)
 		BEQ.W	.plr_exit
+	ENDC
 		CLR.W	DMAonmsk-DB(A6)
 		MOVEA.L	mmd_songinfo(A2),A4
 		MOVEQ	#0,D3
@@ -845,17 +988,33 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 		.plr_noblkdelay:
 		MOVE.W	mmd_pblock(A2),D0
 		BSR.W	GetNoteDataAddr
+	IFNE OPTM_CACHE_ROW_PTRS
+		MOVE.L	A3,rowptr-DB(A6)		;row address for DoPreFXLoop | OPTM
+	ENDC
+	IFEQ OPTM_UNROLL_TRACKS
 		MOVEQ	#0,D7			;number of track
+	ENDC
 		MOVEQ	#0,D4
 	IFNE PLAYMMD0
 		CMP.B	#'1',3(A2)
 		SGE	D5			;D5 set -> >= MMD1
 	ENDC
+	IFEQ OPTM_UNROLL_TRACKS
 		LEA	trackdataptrs-DB(A6),A1
 	; -------- TRACK LOOP (FOR EACH TRACK) -----------------------------------
 	IFNE INSTR_TRACKING				; ## KONEY MOD ##
+	IFEQ OPTM_INSTR_TRACKING
 		MOVEM.L	A2,-(SP)
+	ENDC
+	IFNE OPTM_INSTR_TRACKING
+		MOVE.L	A2,-(SP)			;MOVEM of 1 reg is slower | OPTM
+	ENDC
+	IFEQ OPTM_DB_RELATIVE
 		LEA	MED_TRK_0_INST,A2		; KONEY
+	ENDC
+	IFNE OPTM_DB_RELATIVE
+		LEA	MED_TRK_0_INST-DB(A6),A2	;A6 = DB | OPTM
+	ENDC
 	ENDC					; ## KONEY MOD ##
 		.plr_loop0:
 		MOVEA.L	(A1)+,A5			; get ADDress of this track's struct
@@ -898,9 +1057,15 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 		BEQ.S	.noinstnum
 	; ---------------- finally, save the number
 	IFNE INSTR_TRACKING				; ## KONEY MOD ##
+	IFEQ OPTM_INSTR_TRACKING
 		MOVE.B	D3,(A2)+			; KONEY: TRACK INSTR#
 		MOVE.B	D0,(A2)			; KONEY: TRACK INSTR#
 		SUBQ	#1,A2			; KONEY: TRACK INSTR#
+	ENDC
+	IFNE OPTM_INSTR_TRACKING
+		MOVE.B	D3,(A2)			;TRACK INSTR# | OPTM
+		MOVE.B	D0,1(A2)			;TRACK NOTE | OPTM
+	ENDC
 	ENDC					; ## KONEY MOD ##
 		SUBQ.B	#1,D3
 		MOVE.B	D3,trk_previnstr(A5)	;remember instr. number!
@@ -932,10 +1097,30 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 		CMP.W	numtracks-DB(A6),D7
 		BLT	.plr_loop0
 	IFNE INSTR_TRACKING				; ## KONEY MOD ##
+	IFEQ OPTM_INSTR_TRACKING
 		MOVEM.L	(SP)+,A2
+	ENDC
+	IFNE OPTM_INSTR_TRACKING
+		MOVE.L	(SP)+,A2
+	ENDC
 	ENDC					; ## KONEY MOD ##
+	ENDC
+	IFNE OPTM_UNROLL_TRACKS
+	; -------- OPTM: TRACK LOOP UNROLLED, 4 TRACKS (MAX_NUMTRACKS) ----------
+		OPT_RDTRK	0
+		OPT_RDTRK	1
+		OPT_RDTRK	2
+		OPT_RDTRK	3
+	ENDC
 		BSR.W	DoPreFXLoop
 	; -------- NOTE PLAYING LOOP ---------------------------------------------
+	IFNE OPTM_UNROLL_TRACKS
+		OPT_PLAYTRK	0			;unrolled | OPTM
+		OPT_PLAYTRK	1
+		OPT_PLAYTRK	2
+		OPT_PLAYTRK	3
+	ENDC
+	IFEQ OPTM_UNROLL_TRACKS
 		MOVEQ	#0,D7
 		LEA	trackdataptrs-DB(A6),A1
 		.plr_loop2:
@@ -945,7 +1130,12 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 		MOVE.B	trk_currnote(A5),D1
 		BEQ.S	.plr_loop2_end
 	; ---------------- play
+	IFEQ OPTM_NOTE_LOOP_REGS*(1-IFFMOCT)
 		MOVE.L	A1,-(SP)
+	ENDC
+	IFNE OPTM_NOTE_LOOP_REGS*(1-IFFMOCT)
+		MOVE.L	A1,D6			;D6 unused by _PlayNote w/o IFFMOCT | OPTM
+	ENDC
 		EXT.W	D1
 		MOVEQ	#0,D3
 		MOVE.B	trk_previnstr(A5),D3		;instr #
@@ -956,17 +1146,33 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 	; ---------------- AND finally:
 		.plr_nohold0:
 		BSR	_PlayNote				;play it
+	IFEQ OPTM_NOTE_LOOP_REGS*(1-IFFMOCT)
 		MOVE.L	(SP)+,A1
+	ENDC
+	IFNE OPTM_NOTE_LOOP_REGS*(1-IFFMOCT)
+		MOVEA.L	D6,A1
+	ENDC
 		.plr_loop2_end:
 		ADDQ.W	#1,D7
 		CMP.W	numtracks-DB(A6),D7
 		BLT.S	.plr_loop2
+	ENDC
 	; -------- THE REST... ---------------------------------------------------
 	IFNE SONG_POS_TRACKING
+	IFEQ OPTM_DB_RELATIVE
 		MOVE.W	mmd_pseqnum(A2),MED_SONG_POS	;SONG POSITION | KONEY
 	ENDC
+	IFNE OPTM_DB_RELATIVE
+		MOVE.W	mmd_pseqnum(A2),MED_SONG_POS-DB(A6)	;SONG POSITION | OPTM
+	ENDC
+	ENDC
 	IFNE BLOCK_LINE_TRACKING
+	IFEQ OPTM_DB_RELATIVE
 		MOVE.W	mmd_pline(A2),MED_BLOCK_LINE	;LINE POSITION | KONEY
+	ENDC
+	IFNE OPTM_DB_RELATIVE
+		MOVE.W	mmd_pline(A2),MED_BLOCK_LINE-DB(A6)	;LINE POSITION | OPTM
+	ENDC
 	ENDC
 		BSR.S	AdvSngPtr
 		.nonewnote:
@@ -974,7 +1180,18 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 		.plr_endfx:
 		BSR	_StartDMA			;turn on DMA
 		.plr_exit:
+	IFEQ OPTM_INT_ENTRY
 		MOVEM.L	(SP)+,D2-D7/A2-A6
+	ENDC
+	IFNE OPTM_INT_ENTRY
+	IFNE CIAB|VBLANK
+		MOVEM.L	(SP)+,D2-D7/A2-A4		;must match entry | OPTM
+	ENDC
+	IFEQ CIAB|VBLANK
+		MOVEM.L	(SP)+,D2-D7/A2-A6		;must match entry | OPTM
+	ENDC
+		.plr_quickexit:			;early exit, nothing saved | OPTM
+	ENDC
 	IFNE DISPLAY_RASTER_USAGE
 		MOVE.L	$DFF004,D0		; VPOSR+VHPOSR at exit | KONEY
 		BSR.S	_RasterUsageEnd
@@ -1022,10 +1239,20 @@ AdvSngPtr:
 		MOVE.W	mmd_pline(A2),D1		;get current line #
 		ADDQ.W	#1,D1			;advance line number
 	IFNE STEP_SEQ
+	IFEQ OPTM_DB_RELATIVE
 		MOVE.W	MED_STEPSEQ_POS,D0		; UPDATE STEPSEQUENCER
+	ENDC
+	IFNE OPTM_DB_RELATIVE
+		MOVE.W	MED_STEPSEQ_POS-DB(A6),D0	; UPDATE STEPSEQUENCER | OPTM
+	ENDC
 		ADDQ.W	#1,D0			; INCREASE STEPSEQ | KONEY
 		ANDI.W	#$F,D0			; POSITION (0-15 = 16 LEDS)
+	IFEQ OPTM_DB_RELATIVE
 		MOVE.W	D0,MED_STEPSEQ_POS		; QUICKER TO DO HERE
+	ENDC
+	IFNE OPTM_DB_RELATIVE
+		MOVE.W	D0,MED_STEPSEQ_POS-DB(A6)	; QUICKER TO DO HERE | OPTM
+	ENDC
 	ENDC
 		.plr_linenumset:
 		CMP.W	numlines-DB(A6),D1 		;advance block?
@@ -1040,8 +1267,11 @@ AdvSngPtr:
 		.plr_noclrln:
 		TST.W	mmd_pstate(A2)		;play block or play song
 		BPL.W	.plr_nonewseq		;play block only...
+	IFEQ OPTM_FIXED_FORMAT
 		CMP.B	#'2',3(A2)		;MMD2?
 		BNE.S	.plr_noMMD2_0
+	ENDC
+	IFNE OPTM_FIXED_FORMAT-1
 	; ********* BELOW CODE FOR MMD2 ONLY ************************************
 	; -------- CHANGE SEQUENCE -----------------------------------------------
 		.plr_skipseq:
@@ -1075,14 +1305,26 @@ AdvSngPtr:
 		.plr_notagain:
 		MOVE.W	D0,mmd_pseqnum(A2)		;remember new playseq pos
 	IFNE START_POS
+	IFEQ OPTM_DB_RELATIVE
 		CMP.W	MED_START_POS,D0		;START_POS REACHED? | KONEY
+	ENDC
+	IFNE OPTM_DB_RELATIVE
+		CMP.W	MED_START_POS-DB(A6),D0	;START_POS REACHED? | OPTM
+	ENDC
 		BLO.S	.plr_chgblock		;GO INCREMENT AGAIN | KONEY
+	IFEQ OPTM_DB_RELATIVE
 		MOVE.W	#0,MED_START_POS		;SAVE START POSITION | KONEY
+	ENDC
+	IFNE OPTM_DB_RELATIVE
+		MOVE.W	#0,MED_START_POS-DB(A6)	;SAVE START POSITION | OPTM
+	ENDC
 	ENDC
 		ADD.W	D0,D0
 		MOVE.W	42(A0,D0.W),D0		;get number of the block
 		BPL.S	.plr_changeblk		;NEG. values for future expansion
 		BRA.S	.plr_skipseq		;(skip them)
+	ENDC
+	IFNE OPTM_FIXED_FORMAT-2
 	; ********* BELOW CODE FOR MMD0/MMD1 ONLY *******************************
 		.plr_noMMD2_0:
 		MOVE.W	mmd_pseqnum(A2),D0		;get play sequence number
@@ -1096,12 +1338,23 @@ AdvSngPtr:
 		.plr_notagain_b:
 		MOVE.B	D0,mmd_pseqnum+1(A2)	;remember new playseq-#
 	IFNE START_POS
+	IFEQ OPTM_DB_RELATIVE
 		CMP.W	MED_START_POS,D0		;START_POS REACHED? | KONEY
+	ENDC
+	IFNE OPTM_DB_RELATIVE
+		CMP.W	MED_START_POS-DB(A6),D0	;START_POS REACHED? | OPTM
+	ENDC
 		BLO.W	.plr_chgblock		;GO INCREMENT AGAIN | KONEY
+	IFEQ OPTM_DB_RELATIVE
 		MOVE.W	#0,MED_START_POS		;SAVE START POSITION | KONEY
+	ENDC
+	IFNE OPTM_DB_RELATIVE
+		MOVE.W	#0,MED_START_POS-DB(A6)	;SAVE START POSITION | OPTM
+	ENDC
 	ENDC
 		LEA	msng_playseq(A4),A0		;offset of sequence table
 		MOVE.B	0(A0,D0.W),D0		;get number of the block
+	ENDC
 	; ********* BELOW CODE FOR BOTH FORMATS *********************************
 		.plr_changeblk:
 	IFNE CHECK
@@ -1193,16 +1446,88 @@ AdvSngPtr:
 ; *******************************************************************
 ; DoPreFXLoop:	Loop AND call DoPreFX
 ; *******************************************************************
+	IFNE OPTM_UNROLL_TRACKS
+; -------- OPTM_UNROLL_TRACKS: one track of the DoPreFXLoop inner loop -----
+; \1 = track #, A3 = cmd pointer, D6 = track advance, D5 = page | OPTM
+OPT_PREFXTRK:	MACRO
+		LEA	t03d+\1*T03SZ-DB(A6),A5	;this track's struct | OPTM
+		CLR.B	trk_fxtype(A5)
+	IFNE SKIP_TO_NEXT
+		BTST	#6,$BFE001		;IF LMB		| KONEY
+		BNE.S	.noskip\@
+		MOVEQ	#$0F,D0			;MOCK A F00 CMD	| KONEY
+		MOVEQ	#0,D4			;TO SKIP TO NEXT	| KONEY
+		BRA.S	.doprefx_mmD0maskd\@	;BLOCK IN SEQ	| KONEY
+		.noskip\@:
+	ENDC
+		MOVE.B	(A3),D0			;commAND #
+		BEQ.S	.plr_loop1_end\@
+		MOVEQ	#0,D4
+		MOVE.B	1(A3),D4			;data byte
+	IFNE PLAYMMD0
+		CMP.B	#3,D6			;if adv == 3 -> MMD0
+		BNE.S	.doprefx_mmD12mask\@
+		AND.W	#$0F,D0
+		BRA.S	.doprefx_mmD0maskd\@
+		.doprefx_mmD12mask\@:
+	ENDC
+		AND.W	#$1F,D0
+		.doprefx_mmD0maskd\@:
+		MOVEQ	#\1,D7			;track # for DoPreFX | OPTM
+		BSR.W	DoPreFX
+		OR.B	D0,trk_fxtype(A5)
+		.plr_loop1_end\@:
+		ADDA.W	D6,A3			;next track...
+		ENDM
+	ENDC
+
 DoPreFXLoop:
 	; -------- PRE-FX COMMAND HANDLING LOOP ----------------------------------
 		MOVEQ	#0,D5			;commAND page count
 		.plr_loop1:
+	IFNE OPTM_CACHE_ROW_PTRS
+		TST.W	D5
+		BNE.S	.plr_origptr		;pages >= 1: original | OPTM
+		MOVEA.L	rowptr-DB(A6),A3		;row from _IntHandler | OPTM
+	IFNE PLAYMMD0
+		CMP.B	#'1',3(A2)
+		BLT.S	.plr_rowmmd0
+	ENDC
+		ADDQ.L	#2,A3			;MMD1/2: cmd = note+2 | OPTM
+		MOVEQ	#4,D6
+	IFNE PLAYMMD0
+		BRA.S	.plr_rowfill
+		.plr_rowmmd0:
+		ADDQ.L	#1,A3			;MMD0: cmd = note+1 | OPTM
+		MOVEQ	#3,D6
+		.plr_rowfill:
+	ENDC
+		MOVE.L	mmd_pblock(A2),fxcache_key-DB(A6) ;fill DoFX cache | OPTM
+		MOVE.L	A3,fxcache_ptr-DB(A6)
+		MOVE.W	D6,fxcache_adv-DB(A6)
+		BRA.S	.plr_ptrdone
+		.plr_origptr:
+	ENDC
 		MOVE.W	mmd_pblock(A2),D0
 		BSR.W	GetBlockAddr
 		MOVE.W	D5,D1
 		MOVE.W	mmd_pline(A2),D2
 		BSR.W	GetCmdPointer
 		MOVEA.L	A0,A3
+	IFNE OPTM_CACHE_ROW_PTRS
+		.plr_ptrdone:
+	ENDC
+	IFNE OPTM_UNROLL_TRACKS
+		OPT_PREFXTRK	0			;unrolled | OPTM
+		OPT_PREFXTRK	1
+		OPT_PREFXTRK	2
+		OPT_PREFXTRK	3
+		ADDQ.W	#1,D5
+		CMP.W	numpages-DB(A6),D5
+		BLS.W	.plr_loop1		;longer loop body | OPTM
+		RTS
+	ENDC
+	IFEQ OPTM_UNROLL_TRACKS
 		MOVEQ	#0,D7			;cLEAr track count
 		LEA	trackdataptrs-DB(A6),A1
 		.plr_loop1_1:
@@ -1238,8 +1563,14 @@ DoPreFXLoop:
 		BLT.S	.plr_loop1_1
 		ADDQ.W	#1,D5
 		CMP.W	numpages-DB(A6),D5
+	IFEQ OPTM_CACHE_ROW_PTRS
 		BLS.S	.plr_loop1
+	ENDC
+	IFNE OPTM_CACHE_ROW_PTRS
+		BLS.W	.plr_loop1		;longer loop body | OPTM
+	ENDC
 		RTS
+	ENDC
 
 ; *******************************************************************
 ; DoPreFX: Perform effects that must be handled before note playing
@@ -1459,17 +1790,25 @@ DoPreFX:
 	; ---------------- cmd Bxx, "position jump"
 		.f_0b:
 	IFNE CHECK
+	IFEQ OPTM_FIXED_FORMAT
 		CMP.B	#'2',3(A2)
 		BEQ.S	.chk0b_mmD2
+	ENDC
+	IFNE OPTM_FIXED_FORMAT-2
 		CMP.W	msng_songlen(A4),D4
 		BHI.S	.f_0b_RTS
+	ENDC
+	IFEQ OPTM_FIXED_FORMAT
 		BRA.S	.chk0b_end
+	ENDC
+	IFNE OPTM_FIXED_FORMAT-1
 		.chk0b_mmD2:
 		MOVE.W	mmd_pseq(A2),D0		;get seq number
 		MOVEA.L	msng_pseqs(A4),A0		;ptr to playseqs
 		MOVEA.L	0(A0,D0.W),A0		;A0 = ptr to curr PlaySeq
 		CMP.W	40(A0),D4			;test song length
 		BHI.S	.f_0b_RTS
+	ENDC
 		.chk0b_end:
 	ENDC
 		MOVE.W	D4,mmd_pseqnum(A2)
@@ -1508,10 +1847,72 @@ DoPreFX:
 ; *******************************************************************
 ; DoFX: HANDle effects, hold/fade etc.
 ; *******************************************************************
+	IFNE OPTM_UNROLL_TRACKS
+; -------- OPTM_UNROLL_TRACKS: one track of each DoFX loop, \1 = track # --
+	IFNE HOLD
+OPT_HOLDTRK:	MACRO
+		LEA	t03d+\1*T03SZ-DB(A6),A5	;this track's struct | OPTM
+		MOVEQ	#\1,D7			;track # for HoldAndFade | OPTM
+		BSR.W	HoldAndFade
+		ENDM
+	ENDC
+OPT_FXTRK:	MACRO
+		LEA	t03d+\1*T03SZ-DB(A6),A5	;this track's struct | OPTM
+	IFNE OPTM_SKIP_EMPTY_FX
+		TST.B	trk_fxtype(A5)
+		BNE.S	.dofx_lenD2_1\@		;skip | OPTM
+	ENDC
+		MOVEQ	#0,D4
+		MOVE.B	(A3),D0			;commAND #
+		MOVE.B	1(A3),D4			;data byte
+	IFNE PLAYMMD0
+		CMP.B	#3,D6			;if adv == 3 -> MMD0
+		BNE.S	.dofx_mmD12mask\@
+		AND.W	#$0F,D0
+		BRA.S	.dofx_mmD0maskd\@
+		.dofx_mmD12mask\@:
+	ENDC
+		AND.W	#$1F,D0
+		.dofx_mmD0maskd\@:
+	IFNE OPTM_SKIP_EMPTY_FX
+		BNE.S	.dofx_chfx\@		;cmd <> 0 (Z from AND) | OPTM
+		TST.B	D4
+		BEQ.S	.dofx_lenD2_1\@		;00 00: no-op | OPTM
+	ENDC
+	IFEQ OPTM_SKIP_EMPTY_FX
+		TST.B	trk_fxtype(A5)
+		BGT.S	.dofx_lenD2_1\@		;1 = skip
+		BNE.S	.dofx_lenD2_1\@
+	ENDC
+		.dofx_chfx\@:
+		MOVEQ	#\1,D7			;track # for ChannelFX | OPTM
+		BSR.W	ChannelFX
+		.dofx_lenD2_1\@:
+		ADDA.W	D6,A3			;next track...
+		ENDM
+OPT_UPDTRK:	MACRO
+		LEA	t03d+\1*T03SZ-DB(A6),A5	;this track's struct | OPTM
+	IFNE HOLD
+		TST.B	trk_fxtype(A5)
+		BNE.S	.dofx_lenD3\@		;only in case 0 (norm)
+	ENDC
+		BSR.W	UpdatePerVol		;(does not use D7) | OPTM
+		.dofx_lenD3\@:
+		ENDM
+	ENDC
+
 DoFX:
 		MOVEQ	#0,D3
 		MOVE.B	mmd_counter(A2),D3
 	IFNE HOLD
+	IFNE OPTM_UNROLL_TRACKS
+	; Loop 1: Hold/Fade hANDling, unrolled | OPTM
+		OPT_HOLDTRK	0
+		OPT_HOLDTRK	1
+		OPT_HOLDTRK	2
+		OPT_HOLDTRK	3
+	ENDC
+	IFEQ OPTM_UNROLL_TRACKS
 		LEA	trackdataptrs-DB(A6),A1
 	; Loop 1: Hold/Fade hANDling
 		MOVEQ	#0,D7			;cLEAr track count
@@ -1522,12 +1923,28 @@ DoFX:
 		CMP.W	numtracks-DB(A6),D7
 		BLT.S	.dofx_loop1
 	ENDC
+	ENDC
 	; Loop 2: Track commAND hANDling
 		MOVEQ	#0,D5			;commAND page count
 		.dofx_loop2:
+	IFNE OPTM_CACHE_ROW_PTRS
+		TST.W	D5
+		BNE.S	.dofx_nocache		;pages >= 1: no cache | OPTM
+		MOVE.L	fxplineblk-DB(A6),D0
+		CMP.L	fxcache_key-DB(A6),D0
+		BNE.S	.dofx_nocache		;miss | OPTM
+		MOVEA.L	fxcache_ptr-DB(A6),A3	;hit | OPTM
+		MOVE.W	fxcache_adv-DB(A6),D6
+		BRA.S	.dofx_tracks
+		.dofx_nocache:
+	ENDC
 		MOVE.W	fxplineblk-DB(A6),D0
 		BSR.W	GetBlockAddr
 		MOVEA.L	A0,A3
+	IFNE OPTM_CACHE_ROW_PTRS
+		TST.W	D5
+		BNE.S	.dofx_sbd_mmD0		;dims already set for page 0 | OPTM
+	ENDC
 	IFNE PLAYMMD0
 		CMP.B	#'1',3(A2)
 		BGE.S	.dofx_sbd_nommD0
@@ -1540,12 +1957,46 @@ DoFX:
 		MOVE.W	D5,D1
 		MOVE.W	fxplineblk+2-DB(A6),D2
 		MOVEA.L	A3,A0
+	IFEQ OPTM_UNROLL_TRACKS
 		BSR.S	GetCmdPointer
+	ENDC
+	IFNE OPTM_UNROLL_TRACKS
+		BSR.W	GetCmdPointer		;DoFX got longer | OPTM
+	ENDC
 		MOVEA.L	A0,A3
+	IFNE OPTM_CACHE_ROW_PTRS
+		TST.W	D5
+		BNE.S	.dofx_tracks
+		MOVE.L	fxplineblk-DB(A6),fxcache_key-DB(A6) ;fill cache | OPTM
+		MOVE.L	A3,fxcache_ptr-DB(A6)
+		MOVE.W	D6,fxcache_adv-DB(A6)
+		.dofx_tracks:
+	ENDC
+	IFNE OPTM_UNROLL_TRACKS
+		OPT_FXTRK	0			;unrolled | OPTM
+		OPT_FXTRK	1
+		OPT_FXTRK	2
+		OPT_FXTRK	3
+		ADDQ.W	#1,D5
+		CMP.W	numpages-DB(A6),D5
+		BLS.W	.dofx_loop2		;longer loop body | OPTM
+	; Loop 3: Updating audio hardware, unrolled | OPTM
+		OPT_UPDTRK	0
+		OPT_UPDTRK	1
+		OPT_UPDTRK	2
+		OPT_UPDTRK	3
+		.dofx_stopl3:
+		RTS
+	ENDC
+	IFEQ OPTM_UNROLL_TRACKS
 		MOVEQ	#0,D7			;cLEAr track count
 		LEA	trackdataptrs-DB(A6),A1
 		.dofx_loop2_1:
 		MOVEA.L	(A1)+,A5
+	IFNE OPTM_SKIP_EMPTY_FX
+		TST.B	trk_fxtype(A5)
+		BNE.S	.dofx_lenD2_1		;skip | OPTM
+	ENDC
 		MOVEQ	#0,D4
 		MOVE.B	(A3),D0			;commAND #
 		MOVE.B	1(A3),D4			;data byte
@@ -1558,9 +2009,16 @@ DoFX:
 	ENDC
 		AND.W	#$1F,D0
 		.dofx_mmD0maskd:
+	IFNE OPTM_SKIP_EMPTY_FX
+		BNE.S	.dofx_chfx		;cmd <> 0 (Z from AND) | OPTM
+		TST.B	D4
+		BEQ.S	.dofx_lenD2_1		;00 00: no-op | OPTM
+	ENDC
+	IFEQ OPTM_SKIP_EMPTY_FX
 		TST.B	trk_fxtype(A5)
 		BGT.S	.dofx_lenD2_1		;1 = skip
 		BNE.S	.dofx_lenD2_1
+	ENDC
 		.dofx_chfx:
 		BSR.W	ChannelFX
 		.dofx_lenD2_1:
@@ -1570,7 +2028,12 @@ DoFX:
 		BLT.S	.dofx_loop2_1
 		ADDQ.W	#1,D5
 		CMP.W	numpages-DB(A6),D5
+	IFNE OPTM_CACHE_ROW_PTRS
+		BLS.W	.dofx_loop2		;longer loop body | OPTM
+	ENDC
+	IFEQ OPTM_CACHE_ROW_PTRS
 		BLS.S	.dofx_loop2
+	ENDC
 	; Loop 3: Updating audio hardware
 		MOVEQ	#0,D7			;cLEAr track count
 		LEA	trackdataptrs-DB(A6),A1
@@ -1591,6 +2054,7 @@ DoFX:
 		BLT.S	.dofx_loop3
 		.dofx_stopl3:
 		RTS
+	ENDC
 
 ; *******************************************************************
 ; GetCmdPointer: Return commAND pointer for track 0
@@ -1837,9 +2301,16 @@ ChannelFX:
 		.fx_00:
 		TST.B	D4			;both fxqualifiers are 0s: no arpeggio
 		BEQ.S	.fx_00RTS
+	IFEQ OPTM_NO_DIVU
 		MOVE.L	D3,D0
 		DIVU	#3,D0
 		SWAP	D0
+	ENDC
+	IFNE OPTM_NO_DIVU
+		LEA	mod3tab(PC),A0
+		MOVEQ	#0,D0
+		MOVE.B	0(A0,D3.W),D0		;D3 mod 3 | OPTM
+	ENDC
 		SUBQ.B	#1,D0
 		BGT.S	.fx_arp2
 		BLT.S	.fx_arp0
@@ -2052,6 +2523,26 @@ ChannelFX:
 	; **************************************** Effect 1F ******
 		.fx_1f:
 		MOVE.B	D4,D1
+	IFNE OPTM_NO_DIVU
+	; D0.B = 0 -> (tick mod interval) = 0, via per-track countdown | OPTM
+		MOVEQ	#$0f,D0
+		AND.B	D1,D0			;interval
+		BEQ.S	.rc_done			;none: ignored below
+		TST.B	D3
+		BNE.S	.rc_tick
+		MOVE.B	D0,trk_retrigcnt(A5)	;tick 0: restart
+		MOVEQ	#0,D0
+		BRA.S	.rc_done
+		.rc_tick:
+		SUBQ.B	#1,trk_retrigcnt(A5)
+		BNE.S	.rc_nz
+		MOVE.B	D0,trk_retrigcnt(A5)	;reached: reload
+		MOVEQ	#0,D0
+		BRA.S	.rc_done
+		.rc_nz:
+		MOVEQ	#1,D0
+		.rc_done:
+	ENDC
 		LSR.B	#4,D4			;note delay
 		BEQ.S	.nonotedelay
 		CMP.B	D4,D3			;compare to counter
@@ -2061,11 +2552,16 @@ ChannelFX:
 		.nonotedelay:
 		AND.W	#$0f,D1			;retrig?
 		BEQ.S	.fx_18RTS
+	IFEQ OPTM_NO_DIVU
 		MOVEQ	#0,D0
 		MOVE.B	D3,D0
 		DIVU	D1,D0
 		SWAP	D0			;get modulo of counter/tick
 		TST.W	D0
+	ENDC
+	IFNE OPTM_NO_DIVU
+		TST.B	D0			;precomputed modulo | OPTM
+	ENDC
 		BNE.S	.fx_18RTS
 		BRA	fx_0f\.playfxnote		;retrigger
 	; **************************************** Effect 0E - SYNTHSOUND
@@ -2087,9 +2583,13 @@ UpdatePerVol:
 	IFNE SYNTH
 		MOVE.L	trk_synthptr(A5),D0
 		BEQ.S	.plr_upv_nosynth
+	IFEQ OPTM_UNROLL_TRACKS
 		MOVE.L	A1,-(SP)
+	ENDC
 		BSR.W	synth_start
+	IFEQ OPTM_UNROLL_TRACKS
 		MOVE.L	(SP)+,A1
+	ENDC
 	ENDC
 		.plr_upv_nosynth:
 		ADD.W	trk_vibrAdjust(A5),D5
@@ -2097,7 +2597,9 @@ UpdatePerVol:
 		CLR.L	trk_vibrAdjust(A5)		;CLR both adjusts
 		MOVEA.L	trk_audioaddr(A5),A0
 		MOVE.W	D5,ac_per(A0)		;push period
+	IFEQ OPTM_UPDATEPERVOL*(1-RELVOL)
 		MOVEQ	#0,D0
+	ENDC
 		MOVE.B	trk_tempvol(A5),D0
 		BPL.S	.plr_upv_setvol
 		MOVE.B	trk_prevvol(A5),D0
@@ -2157,18 +2659,34 @@ fx_0f:
 		.no0ff3:
 		CMP.B	#$f4,D4			;triplet cmd 1
 		BNE.S	.no0ff4
+	IFEQ OPTM_NO_DIVU
 		MOVEQ	#0,D0
 		MOVE.B	msng_tempo2(A4),D0
 		DIVU	#3,D0
+	ENDC
+	IFNE OPTM_NO_DIVU
+		LEA	div3tab(PC),A0
+		MOVEQ	#0,D0
+		MOVE.B	msng_tempo2(A4),D0
+		MOVE.B	0(A0,D0.W),D0		;tempo2 / 3 | OPTM
+	ENDC
 		CMP.B	D0,D3
 		BEQ.S	.playfxnote
 		RTS
 		.no0ff4:
 		CMP.B	#$f5,D4			;triplet cmd 2
 		BNE.S	.no0ff5
+	IFEQ OPTM_NO_DIVU
 		MOVEQ	#0,D0
 		MOVE.B	msng_tempo2(A4),D0
 		DIVU	#3,D0
+	ENDC
+	IFNE OPTM_NO_DIVU
+		LEA	div3tab(PC),A0
+		MOVEQ	#0,D0
+		MOVE.B	msng_tempo2(A4),D0
+		MOVE.B	0(A0,D0.W),D0		;tempo2 / 3 | OPTM
+	ENDC
 		ADD.W	D0,D0
 		CMP.B	D0,D3
 		BEQ.S	.playfxnote
@@ -2186,6 +2704,7 @@ fx_0f:
 		BCLR	#0,msng_flags(A4)
 		RTS
 
+	IFEQ OPTM_DMA_WAIT
 ; -------- HANDLE DMA WAIT (PROCESSOR-INDEPENDENT) -----------------------
 _Wait1line:
 		MOVE.W	D0,-(SP)
@@ -2197,6 +2716,7 @@ _Wait1line:
 		DBF	D1,.Wl0
 		MOVE.W	(SP)+,D0
 		RTS
+	IFEQ OPTM_UNROLL_TRACKS
 		.pushnewvals:
 		MOVEA.L	(A1)+,A5
 		LSR.B	#1,D0
@@ -2207,13 +2727,104 @@ _Wait1line:
 		MOVE.L	D1,ac_ptr(A0)
 		MOVE.W	trk_samplelen(A5),ac_len(A0)
 		.rpnewv:	RTS
+	ENDC
+	ENDC
+
+	IFNE OPTM_DMA_WAIT
+; -------- _DMAWaitLines: wait in rasterlines (CPU-independent) | OPTM --
+; Returns once the beam has advanced MORE than OPTM_DMA_WAIT_LINES lines
+; since the start position, frame wrap handled with framelines.
+; args:	D2.W = start vpos (9 bit), A6 = DB	trashes: D1
+_DMAWaitLines:
+		.DWL_loop:
+		MOVE.L	$dff004,D1		;VPOSR:VHPOSR
+		LSR.L	#8,D1
+		AND.W	#$1FF,D1			;current vpos (V8-V0)
+		SUB.W	D2,D1			;lines since start
+		BPL.S	.DWL_nowrap
+		ADD.W	framelines-DB(A6),D1	;crossed end of frame
+		.DWL_nowrap:
+		CMP.W	#OPTM_DMA_WAIT_LINES,D1
+		BLS.S	.DWL_loop			;not enough lines yet
+		RTS
+
+; -------- _PushLoopVals: write loop ptr/len of started channels | OPTM -
+; Callable at the very start of _IntHandler (uses only scratch regs).
+; args:	D0.W = channel mask (bits 0-3), A1 = DB	trashes: D0, D1, A0
+_PushLoopVals:
+		LEA	t03d-DB(A1),A0		;track 0 struct
+		LSR.W	#1,D0			;channel 0
+		BCC.S	.PLV_s0
+		MOVE.L	trk_sampleptr(A0),D1
+		BEQ.S	.PLV_s0
+		MOVE.L	D1,$dff0a0		;ac_ptr
+		MOVE.W	trk_samplelen(A0),$dff0a4	;ac_len
+		.PLV_s0:
+		LEA	T03SZ(A0),A0
+		LSR.W	#1,D0			;channel 1
+		BCC.S	.PLV_s1
+		MOVE.L	trk_sampleptr(A0),D1
+		BEQ.S	.PLV_s1
+		MOVE.L	D1,$dff0b0
+		MOVE.W	trk_samplelen(A0),$dff0b4
+		.PLV_s1:
+		LEA	T03SZ(A0),A0
+		LSR.W	#1,D0			;channel 2
+		BCC.S	.PLV_s2
+		MOVE.L	trk_sampleptr(A0),D1
+		BEQ.S	.PLV_s2
+		MOVE.L	D1,$dff0c0
+		MOVE.W	trk_samplelen(A0),$dff0c4
+		.PLV_s2:
+		LEA	T03SZ(A0),A0
+		LSR.W	#1,D0			;channel 3
+		BCC.S	.PLV_s3
+		MOVE.L	trk_sampleptr(A0),D1
+		BEQ.S	.PLV_s3
+		MOVE.L	D1,$dff0d0
+		MOVE.W	trk_samplelen(A0),$dff0d4
+		.PLV_s3:
+		RTS
+	ENDC
+
+	IFEQ OPTM_DMA_WAIT
+	IFNE OPTM_UNROLL_TRACKS
+; -------- OPTM: _Wait1line\.pushnewvals inlined per track, \1 = track # --
+OPT_PUSHTRK:	MACRO
+		LEA	t03d+\1*T03SZ-DB(A6),A5	;this track's struct | OPTM
+		LSR.B	#1,D0
+		BCC.S	.rpnewv\@
+		MOVE.L	trk_sampleptr(A5),D1
+		BEQ.S	.rpnewv\@
+		MOVEA.L	trk_audioaddr(A5),A0
+		MOVE.L	D1,ac_ptr(A0)
+		MOVE.W	trk_samplelen(A5),ac_len(A0)
+		.rpnewv\@:
+		ENDM
+	ENDC
+	ENDC
 
 ; -------- AUDIO DMA ROUTINE ---------------------------------------------
 _StartDMA:	;This small routine turns on audio DMA
 		MOVE.W	DMAonmsk-DB(A6),D0		;DMAonmsk contains the mask of
+	IFEQ OPTM_DMA_WAIT
+	IFEQ OPTM_UNROLL_TRACKS
 		BEQ.S	.SDMA_noDMAon		;the channels that must be turned on
+	ENDC
+	IFNE OPTM_UNROLL_TRACKS
+		BEQ.W	.SDMA_noDMAon		;inlined pushnewvals made it longer | OPTM
+	ENDC
+	ENDC
+	IFNE OPTM_DMA_WAIT
+		BEQ.S	.SDMA_noDMAon		;the channels that must be turned on
+	ENDC
 	IFNE INSTR_TRACKING
+	IFEQ OPTM_DB_RELATIVE
 		LEA	MED_TRK_0_COUNT,A4		; #KONEY# RESET AUDIO LEVELS
+	ENDC
+	IFNE OPTM_DB_RELATIVE
+		LEA	MED_TRK_0_COUNT-DB(A6),A4	; #KONEY# RESET AUDIO LEVELS | OPTM
+	ENDC
 		BTST	#$0,D0
 		BEQ.S	.noCh0
 		MOVE.W	#$0,(A4)
@@ -2231,6 +2842,7 @@ _StartDMA:	;This small routine turns on audio DMA
 		MOVE.W	#$0,6(A4)
 		.noCh3:
 	ENDC
+	IFEQ OPTM_DMA_WAIT
 		BSET	#15,D0			;DMAF_SETCLR: set these bits in DMAcon
 		MOVEQ	#80,D1
 	; The following line makes the playroutine one scanline slower. If your
@@ -2242,12 +2854,50 @@ _StartDMA:	;This small routine turns on audio DMA
 		MOVE.W	D0,$dff096		;do that!!!
 		MOVEQ	#80,D1
 		BSR.S	_Wait1line
+	IFEQ OPTM_UNROLL_TRACKS
 		LEA	trackdataptrs-DB(A6),A1
 		BSR.S	_Wait1line\.pushnewvals
 		BSR.S	_Wait1line\.pushnewvals
 		BSR.S	_Wait1line\.pushnewvals
 		BRA.S	_Wait1line\.pushnewvals
+	ENDC
+	IFNE OPTM_UNROLL_TRACKS
+		OPT_PUSHTRK	0			;pushnewvals inlined, 4 tracks | OPTM
+		OPT_PUSHTRK	1
+		OPT_PUSHTRK	2
+		OPT_PUSHTRK	3
+	ENDC
+	ENDC
+	IFNE OPTM_DMA_WAIT
+	; -------- OPTM: wait from the DMA stop, overlapped with processing
+		TST.B	DMAoffpend-DB(A6)		;any channel stopped? | OPTM
+		BEQ.S	.SDMA_nowait1
+		SF	DMAoffpend-DB(A6)
+		MOVE.L	DMAoffpos-DB(A6),D2		;VPOSR:VHPOSR at last stop
+		LSR.L	#8,D2
+		AND.W	#$1FF,D2			;-> 9 bit vpos
+		BSR.W	_DMAWaitLines
+		.SDMA_nowait1:
+		MOVE.W	D0,D3
+		BSET	#15,D3			;DMAF_SETCLR | OPTM
+		MOVE.W	D3,$dff096		;do that!!! (D0 = plain mask)
+	IFEQ OPTM_DMA_WAIT-1
+		MOVE.L	$dff004,D2		;wait from DMA on | OPTM
+		LSR.L	#8,D2
+		AND.W	#$1FF,D2
+		BSR.W	_DMAWaitLines
+		MOVEA.L	A6,A1
+		BRA.W	_PushLoopVals		;D0 = mask, A1 = DB | OPTM
+	ENDC
+	IFEQ OPTM_DMA_WAIT-2
+		OR.W	D0,DMApending-DB(A6)	;push at next _IntHandler | OPTM
+		RTS
+	ENDC
+	ENDC
 		.SDMA_noDMAon:
+	IFNE OPTM_DMA_WAIT
+		SF	DMAoffpend-DB(A6)		;drop a stale stop time | OPTM
+	ENDC
 		RTS
 
 _SetTempo:
@@ -2470,6 +3120,18 @@ _PlayModule:
 		MOVEM.L	(SP)+,A0/D0
 		MOVE.L	A6,-(SP)
 		LEA	DB,A6
+	IFNE OPTM_CACHE_ROW_PTRS
+		MOVE.L	#-1,fxcache_key-DB(A6)	;invalidate cache | OPTM
+	ENDC
+	IFNE OPTM_DMA_WAIT
+		MOVE.W	#313,framelines-DB(A6)	;PAL | OPTM
+		BTST	#4,$dff004		;VPOSR bit 12: NTSC agnus?
+		BEQ.S	.PM_pal
+		MOVE.W	#263,framelines-DB(A6)	;NTSC | OPTM
+		.PM_pal:
+		CLR.W	DMApending-DB(A6)		;no stale loop vals | OPTM
+		SF	DMAoffpend-DB(A6)
+	ENDC
 		TST.B	_timeropen-DB(A6)
 		BEQ	.PM_end			;resource allocation failure
 		MOVE.L	A0,D1
@@ -2796,6 +3458,19 @@ blkdelay:		DC.W 0		;block delay (PT PatternDelay)
 bpmcounter:	DC.W 0
 bpmdiv:		DC.L 3546895/2
 fxplineblk:	DC.L 0		;for reading effects
+	IFNE OPTM_CACHE_ROW_PTRS
+fxcache_key:	DC.L -1		;block:line of cached cmd ptr | OPTM
+fxcache_ptr:	DC.L 0		;cached cmd pointer (page 0) | OPTM
+rowptr:		DC.L 0		;address of current row, track 0 | OPTM
+fxcache_adv:	DC.W 4		;cached track advance | OPTM
+	ENDC
+	IFNE OPTM_DMA_WAIT
+DMAoffpos:	DC.L 0		;VPOSR:VHPOSR at last DMA stop | OPTM
+framelines:	DC.W 313		;lines per frame (313 PAL/263 NTSC)
+DMApending:	DC.W 0		;mode 2: channels to push loop vals
+DMAoffpend:	DC.B 0		;set when DMAoffpos is valid
+		EVEN
+	ENDC
 
 ; ##### KONEY MOD ######
 	IFNE INSTR_TRACKING
@@ -3044,6 +3719,9 @@ OFFS	SET 0
 	DEFBYTE	trk_prevvol	;previous volume
 	DEFBYTE	trk_prevmidich	;previous MIDI channel
 	DEFBYTE	trk_prevmidin	;previous MIDI note
+	IFNE OPTM_NO_DIVU
+trk_retrigcnt	EQU	trk_prevmidin	;retrigger countdown (fx 1F) | OPTM
+	ENDC
 	DEFBYTE	trk_noteoffcnt	;note-off counter (hold)
 	DEFBYTE	trk_inithold	;default hold for this instrument
 	DEFBYTE	trk_initdecay	;default decay for....
