@@ -14,23 +14,23 @@ MED_PLAY_ENABLE	EQU	1	; Global disable of all MED code.
 STOP_AT_END	EQU	0	; Dont loop at end of sequence | TO VERIFY
 START_POS		EQU	0	; After SEQ 0 jump to value in MED_START_POS
 SKIP_TO_NEXT	EQU	0	; LMB to skip to next block. Just an example
-STEP_SEQ		EQU	1	; Enable step sequencer in MED_STEPSEQ_POS
+STEP_SEQ		EQU	0	; Enable step sequencer in MED_STEPSEQ_POS
 SONG_POS_TRACKING	EQU	1	; Keep track of song position in MED_SONG_POS
 BLOCK_LINE_TRACKING	EQU	1	; Keep track of block line in MED_BLOCK_LINE
 INSTR_TRACKING	EQU	1	; Tracks instruments#, notes and levels for each track
 SPLIT_RELOCS	EQU	0	; Samples are expected at label MED_SAMPLES so all the rest can be in fast ram
-SHOW_RASTER_USAGE	EQU	1	; Measure rasterlines used by each _IntHandler pass (MED_RASTER_*)
+SHOW_RASTER_USAGE	EQU	1	; Measure rasterlines used per frame by _IntHandler (MED_RASTER_*)
 ; #### KONEY ####
 
 ; #### OPTM ####
-OPTM_GLOBAL	EQU	1	; Master switch: 0 = all OPTM_ off | 1 = use values below
+OPTM_GLOBAL	EQU	0	; Master switch: 0 = all OPTM_ off | 1 = use values below
 ; Speed optimizations for plain 68000, see OPTIMIZINGS.MD for details.
 ; Every OPTM_ flag below is multiplied by OPTM_GLOBAL, so 0 = all
 ; optimizations off (original code), 1 = each flag uses its own value.
 ; Set a single flag's value to 0 to exclude only that one.
 
 OPTM_DMA_WAIT	EQU	OPTM_GLOBAL*1	; 1. DMA wait mode: 0 = original | 1 = fixed lines | 2 = split
-OPTM_DMA_WAIT_LINES	EQU	4		; Lines to wait (typ. 2-5, tune by ear)
+OPTM_DMA_WAIT_LINES	EQU	2		; Lines to wait (typ. 2-5, tune by ear)
 					; _Wait1line/_StartDMA, by far the biggest cost. The original loop counts
 					; beam position changes, not time: on 68000 ~27 lines busy-waited (SYNTH=1)
 					; on every tick where a note triggers, under 1 line on fast CPUs (maybe the
@@ -38,7 +38,7 @@ OPTM_DMA_WAIT_LINES	EQU	4		; Lines to wait (typ. 2-5, tune by ear)
 					; 0 = original busy-wait
 					; 1 = wait a fixed time in rasterlines (VHPOSR), same on every CPU
 					; 2 = no second wait: DMA on at end of tick N, loop ptr/len written at tick
-					;	N+1 (a one-shot sample shorter than one frame may replay its start once)
+					;	N+1 (a one-shot sample shorter than one tick may replay its start once)
 					; In modes 1/2 the first wait is timed from the DMA stop, so the processing
 					; done since then overlaps it.
 
@@ -46,6 +46,7 @@ OPTM_CACHE_ROW_PTRS	EQU	OPTM_GLOBAL*1	; 2. Compute once per row what only change
 					; DoFX calls GetBlockAddr/StoreBlockDims/GetCmdPointer (with MULU) on every
 					; tick: cache cmd pointers per row (~250-350 cycles/tick). DoPreFXLoop
 					; reuses the note pointer from GetNoteDataAddr (page 0 cmd = note+2).
+					; Up to 3 extra command pages are cached too.
 					; (MULU by numtracks is kept: with 4 tracks it is already ~40 cycles.)
 
 OPTM_NO_DIVU	EQU	OPTM_GLOBAL*1	; 3. Remove DIVU (~140 cycles) from per-tick effects
@@ -54,7 +55,8 @@ OPTM_NO_DIVU	EQU	OPTM_GLOBAL*1	; 3. Remove DIVU (~140 cycles) from per-tick effe
 
 OPTM_SKIP_EMPTY_FX	EQU	OPTM_GLOBAL*1	; 4. Skip empty effect slots before dispatching ChannelFX
 					; An empty slot costs ~80 cycles (~320/tick for 4 tracks): test trk_fxtype
-					; and cmd+data first, drop the redundant BGT.S in DoFX.
+					; and cmd+data first, drop the redundant BGT.S in DoFX. With PLAYMMD0=0
+					; an empty slot is skipped with a single word test.
 
 OPTM_INT_ENTRY	EQU	OPTM_GLOBAL*1	; 5. Interrupt entry/exit
 					; Do the early-exit checks (bpm counter, no module, stopped) before MOVEM.
@@ -66,15 +68,15 @@ OPTM_INT_ENTRY	EQU	OPTM_GLOBAL*1	; 5. Interrupt entry/exit
 OPTM_UNROLL_TRACKS	EQU	OPTM_GLOBAL*1	; 6a. Unroll the 4-track loops
 					;	Fixed T03SZ step instead of (A1)+ and CMP.W numtracks-DB(A6),D7
 					;	(~20-30 cycles/iteration); inline the four BSR .pushnewvals in
-					;	_StartDMA. REQUIRES every block to have exactly 4 tracks (normal
-					;	4-channel songs).
+					;	_StartDMA. Used for blocks with 4 or more tracks (only the first 4
+					;	are played), blocks with less than 4 use the normal loops.
 OPTM_DB_RELATIVE	EQU	OPTM_GLOBAL*1	; 6b. xxx-DB(A6) instead of absolute long
 					;	For MED_SONG_POS, MED_BLOCK_LINE, MED_STEPSEQ_POS, MED_START_POS,
 					;	MED_TRK_0_INST, MED_TRK_0_COUNT (~4 cycles each).
-OPTM_INSTR_TRACKING	EQU	OPTM_GLOBAL*1	; 6c. Faster instrument tracking (only without 6a)
+OPTM_INSTR_TRACKING	EQU	OPTM_GLOBAL*1	; 6c. Faster instrument tracking (normal loops only)
 					;	MOVE.L instead of single-register MOVEM, and MOVE.B D3,(A2) /
 					;	MOVE.B D0,1(A2) instead of (A2)+ ... SUBQ #1,A2. 6a writes directly.
-OPTM_NOTE_LOOP_REGS	EQU	OPTM_GLOBAL*1	; 6d. No A1 push/pop per note played (only without 6a)
+OPTM_NOTE_LOOP_REGS	EQU	OPTM_GLOBAL*1	; 6d. No A1 push/pop per note played (normal loops only)
 					;	Keeps the table pointer in D6 (when IFFMOCT=0). 6a needs no pointer.
 OPTM_UPDATEPERVOL	EQU	OPTM_GLOBAL*1	; 6e. UpdatePerVol: drop the MOVEQ #0,D0
 					;	Only a byte is written (kept when RELVOL=1, the MULU needs it).
@@ -84,11 +86,17 @@ OPTM_MUL_TABLES	EQU	OPTM_GLOBAL*1	; 6f. NOT IMPLEMENTED: lookups instead of MULU
 					;	a 4-16 KB table would gain nothing.
 OPTM_FIXED_FORMAT	EQU	OPTM_GLOBAL*0	; 6g. 0 = detect format at runtime | 1 = MMD0/MMD1 only | 2 = MMD2 only
 					;	The CMP.B #'2',3(A2) checks become compile-time.
+
+OPTM_BPM_TIMER	EQU	OPTM_GLOBAL*1	; 7. One CIA interrupt per tick in BPM mode (CIAB=1)
+					; In BPM mode the timer ran 4x too fast and bpmcounter threw away 3 ints
+					; out of 4. The cost of those (plus exec's dispatch) is gone, the tempo is
+					; the same. Below tempo*LPB = 110 the period doesn't fit the 16 bit timer:
+					; 4 ints per tick are used as before. No effect in SPD (non BPM) mode.
 					; #### OPTM ####
 
 ;****** Timing control ******
-VBLANK		EQU	1	;1 = use VBlank interrupt (when absolutely necessary)
-CIAB		EQU	0	;1 = use CIA timers (default)
+VBLANK		EQU	0	;1 = use VBlank interrupt (when absolutely necessary)
+CIAB		EQU	1	;1 = use CIA timers (default)
 ; Please use CIAB whenever possible to avoid problems with variable
 ; VBlank speeds and to allow the use of command F01 - FF0 (set tempo)
 ; If both are set to 0, the timing is left for you (never set both to 1!!),

@@ -991,15 +991,23 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 	IFNE OPTM_CACHE_ROW_PTRS
 		MOVE.L	A3,rowptr-DB(A6)		;row address for DoPreFXLoop | OPTM
 	ENDC
-	IFEQ OPTM_UNROLL_TRACKS
-		MOVEQ	#0,D7			;number of track
-	ENDC
 		MOVEQ	#0,D4
 	IFNE PLAYMMD0
 		CMP.B	#'1',3(A2)
 		SGE	D5			;D5 set -> >= MMD1
 	ENDC
-	IFEQ OPTM_UNROLL_TRACKS
+	IFNE OPTM_UNROLL_TRACKS
+	; -------- OPTM: TRACK LOOP UNROLLED, 4 TRACKS ---------------------------
+		CMP.W	#4,playtracks-DB(A6)	;unrolled code is for 4 tracks only | OPTM
+		BNE.W	.plr_rdloop
+		OPT_RDTRK	0
+		OPT_RDTRK	1
+		OPT_RDTRK	2
+		OPT_RDTRK	3
+		BRA.W	.plr_rddone
+		.plr_rdloop:
+	ENDC
+		MOVEQ	#0,D7			;number of track
 		LEA	trackdataptrs-DB(A6),A1
 	; -------- TRACK LOOP (FOR EACH TRACK) -----------------------------------
 	IFNE INSTR_TRACKING				; ## KONEY MOD ##
@@ -1094,7 +1102,7 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 	IFNE INSTR_TRACKING				; ## KONEY MOD ##
 		ADDQ	#2,A2			; KONEY: TRACK INSTR#
 	ENDC					; ## KONEY MOD ##
-		CMP.W	numtracks-DB(A6),D7
+		CMP.W	playtracks-DB(A6),D7
 		BLT	.plr_loop0
 	IFNE INSTR_TRACKING				; ## KONEY MOD ##
 	IFEQ OPTM_INSTR_TRACKING
@@ -1104,23 +1112,21 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 		MOVE.L	(SP)+,A2
 	ENDC
 	ENDC					; ## KONEY MOD ##
-	ENDC
 	IFNE OPTM_UNROLL_TRACKS
-	; -------- OPTM: TRACK LOOP UNROLLED, 4 TRACKS (MAX_NUMTRACKS) ----------
-		OPT_RDTRK	0
-		OPT_RDTRK	1
-		OPT_RDTRK	2
-		OPT_RDTRK	3
+		.plr_rddone:
 	ENDC
 		BSR.W	DoPreFXLoop
 	; -------- NOTE PLAYING LOOP ---------------------------------------------
 	IFNE OPTM_UNROLL_TRACKS
+		CMP.W	#4,playtracks-DB(A6)	;unrolled code is for 4 tracks only | OPTM
+		BNE.W	.plr_playloop
 		OPT_PLAYTRK	0			;unrolled | OPTM
 		OPT_PLAYTRK	1
 		OPT_PLAYTRK	2
 		OPT_PLAYTRK	3
+		BRA.S	.plr_playdone
+		.plr_playloop:
 	ENDC
-	IFEQ OPTM_UNROLL_TRACKS
 		MOVEQ	#0,D7
 		LEA	trackdataptrs-DB(A6),A1
 		.plr_loop2:
@@ -1154,8 +1160,10 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 	ENDC
 		.plr_loop2_end:
 		ADDQ.W	#1,D7
-		CMP.W	numtracks-DB(A6),D7
+		CMP.W	playtracks-DB(A6),D7
 		BLT.S	.plr_loop2
+	IFNE OPTM_UNROLL_TRACKS
+		.plr_playdone:
 	ENDC
 	; -------- THE REST... ---------------------------------------------------
 	IFNE SONG_POS_TRACKING
@@ -1174,7 +1182,7 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 		MOVE.W	mmd_pline(A2),MED_BLOCK_LINE-DB(A6)	;LINE POSITION | OPTM
 	ENDC
 	ENDC
-		BSR.S	AdvSngPtr
+		BSR.W	AdvSngPtr
 		.nonewnote:
 		BSR.W	DoFX
 		.plr_endfx:
@@ -1207,6 +1215,9 @@ _IntHandler:	;MOVE.W	#$0F0,$DFF180		; show rastertime left down to $12c
 ; start vpos is (CIA timing). Masking VPOSR:VHPOSR with $1FFFF gives
 ; V8-V0:H8-H1 = vpos*256+hpos, so the difference is already 8.8 fixed
 ; point lines (hpos only reaches $E3, error < 0.12 line). No MUL/DIV.
+; With CIA timing the calls per frame are not 1 (often 2-10), so they are
+; added up and the total is stored when the vsync counter (CIA-A TOD) moves:
+; LAST/AVG/PEAK are always lines per FRAME, comparable with VBLANK timing.
 ; args:	D0 = VPOSR:VHPOSR read at exit	scratches: D0, D1
 _RasterUsageEnd:
 		MOVE.L	MED_RASTER_T0,D1
@@ -1216,6 +1227,21 @@ _RasterUsageEnd:
 		BPL.S	.nowrap
 		ADD.L	#RASTER_FRAME_LINES<<8,D0	; crossed end of frame
 		.nowrap:
+	IFNE CIAB
+		MOVE.B	$BFE801,D1		; TOD low byte: +1 every frame
+		CMP.B	MED_RASTER_TOD,D1
+		BNE.S	.newframe
+		ADD.W	D0,MED_RASTER_SUM		; same frame: just add
+		BCC.S	.sumok
+		MOVE.W	#$FFFF,MED_RASTER_SUM
+		.sumok:
+		RTS
+		.newframe:
+		MOVE.B	D1,MED_RASTER_TOD
+		MOVE.W	MED_RASTER_SUM,D1		; total of the frame just ended
+		MOVE.W	D0,MED_RASTER_SUM		; first call of the new one
+		MOVE.W	D1,D0
+	ENDC
 		MOVE.W	D0,MED_RASTER_LAST
 		CMP.W	MED_RASTER_PEAK,D0
 		BLS.S	.nopeak
@@ -1387,6 +1413,10 @@ AdvSngPtr:
 		ADD.W	D1,D0			;+ D0 = D0 * 3
 		MULU	D7,D0
 		LEA	2(A0,D0.W),A3
+		CMP.B	#MAX_NUMTRACKS,D7		;no struct for the others
+		BLS.S	.plr_hldtrkokb
+		MOVEQ	#MAX_NUMTRACKS,D7
+		.plr_hldtrkokb:
 		SUBQ.B	#1,D7
 		.plr_chkholdb:
 		MOVEA.L	(A5)+,A1			;track data
@@ -1418,6 +1448,10 @@ AdvSngPtr:
 		ADD.W	D0,D0			;D0 = D0 * 4
 		MULU	D7,D0
 		LEA	8(A0,D0.L),A3
+		CMP.W	#MAX_NUMTRACKS,D7		;no struct for the others
+		BLS.S	.plr_hldtrkok
+		MOVEQ	#MAX_NUMTRACKS,D7
+		.plr_hldtrkok:
 		SUBQ.B	#1,D7
 		.plr_chkhold:
 		MOVEA.L	(A5)+,A1			;track data
@@ -1505,6 +1539,7 @@ DoPreFXLoop:
 		MOVE.L	mmd_pblock(A2),fxcache_key-DB(A6) ;fill DoFX cache | OPTM
 		MOVE.L	A3,fxcache_ptr-DB(A6)
 		MOVE.W	D6,fxcache_adv-DB(A6)
+		CLR.W	fxcache_top-DB(A6)		;only page 0 valid so far | OPTM
 		BRA.S	.plr_ptrdone
 		.plr_origptr:
 	ENDC
@@ -1515,9 +1550,19 @@ DoPreFXLoop:
 		BSR.W	GetCmdPointer
 		MOVEA.L	A0,A3
 	IFNE OPTM_CACHE_ROW_PTRS
+		CMP.W	#FXCACHE_PAGES,D5
+		BHS.S	.plr_ptrdone		;no room: DoFX recomputes it | OPTM
+		MOVE.W	D5,D0
+		ADD.W	D0,D0
+		ADD.W	D0,D0
+		LEA	fxcache_ptr-DB(A6),A0
+		MOVE.L	A3,0(A0,D0.W)		;cmd pointer of extra page | OPTM
+		MOVE.W	D5,fxcache_top-DB(A6)
 		.plr_ptrdone:
 	ENDC
 	IFNE OPTM_UNROLL_TRACKS
+		CMP.W	#4,playtracks-DB(A6)	;unrolled code is for 4 tracks only | OPTM
+		BNE.W	.plr_pfxloop
 		OPT_PREFXTRK	0			;unrolled | OPTM
 		OPT_PREFXTRK	1
 		OPT_PREFXTRK	2
@@ -1526,8 +1571,8 @@ DoPreFXLoop:
 		CMP.W	numpages-DB(A6),D5
 		BLS.W	.plr_loop1		;longer loop body | OPTM
 		RTS
+		.plr_pfxloop:
 	ENDC
-	IFEQ OPTM_UNROLL_TRACKS
 		MOVEQ	#0,D7			;cLEAr track count
 		LEA	trackdataptrs-DB(A6),A1
 		.plr_loop1_1:
@@ -1559,18 +1604,12 @@ DoPreFXLoop:
 		.plr_loop1_end:
 		ADDA.W	D6,A3			;next track...
 		ADDQ.W	#1,D7
-		CMP.W	numtracks-DB(A6),D7
+		CMP.W	playtracks-DB(A6),D7
 		BLT.S	.plr_loop1_1
 		ADDQ.W	#1,D5
 		CMP.W	numpages-DB(A6),D5
-	IFEQ OPTM_CACHE_ROW_PTRS
-		BLS.S	.plr_loop1
-	ENDC
-	IFNE OPTM_CACHE_ROW_PTRS
-		BLS.W	.plr_loop1		;longer loop body | OPTM
-	ENDC
+		BLS.W	.plr_loop1
 		RTS
-	ENDC
 
 ; *******************************************************************
 ; DoPreFX: Perform effects that must be handled before note playing
@@ -1857,6 +1896,10 @@ OPT_HOLDTRK:	MACRO
 		ENDM
 	ENDC
 OPT_FXTRK:	MACRO
+	IFNE OPTM_SKIP_EMPTY_FX*(1-PLAYMMD0)
+		MOVE.W	(A3),D4			;cmd+data (word aligned in MMD1/2)
+		BEQ.S	.dofx_lenD2_1\@		;00 00: no-op | OPTM
+	ENDC
 		LEA	t03d+\1*T03SZ-DB(A6),A5	;this track's struct | OPTM
 	IFNE OPTM_SKIP_EMPTY_FX
 		TST.B	trk_fxtype(A5)
@@ -1907,12 +1950,15 @@ DoFX:
 	IFNE HOLD
 	IFNE OPTM_UNROLL_TRACKS
 	; Loop 1: Hold/Fade hANDling, unrolled | OPTM
+		CMP.W	#4,playtracks-DB(A6)	;unrolled code is for 4 tracks only | OPTM
+		BNE.S	.dofx_holdloop
 		OPT_HOLDTRK	0
 		OPT_HOLDTRK	1
 		OPT_HOLDTRK	2
 		OPT_HOLDTRK	3
+		BRA.S	.dofx_holddone
+		.dofx_holdloop:
 	ENDC
-	IFEQ OPTM_UNROLL_TRACKS
 		LEA	trackdataptrs-DB(A6),A1
 	; Loop 1: Hold/Fade hANDling
 		MOVEQ	#0,D7			;cLEAr track count
@@ -1920,21 +1966,32 @@ DoFX:
 		MOVEA.L	(A1)+,A5
 		BSR.W	HoldAndFade
 		ADDQ.W	#1,D7
-		CMP.W	numtracks-DB(A6),D7
+		CMP.W	playtracks-DB(A6),D7
 		BLT.S	.dofx_loop1
+	IFNE OPTM_UNROLL_TRACKS
+		.dofx_holddone:
 	ENDC
 	ENDC
 	; Loop 2: Track commAND hANDling
 		MOVEQ	#0,D5			;commAND page count
 		.dofx_loop2:
 	IFNE OPTM_CACHE_ROW_PTRS
-		TST.W	D5
-		BNE.S	.dofx_nocache		;pages >= 1: no cache | OPTM
+		CMP.W	fxcache_top-DB(A6),D5
+		BHI.S	.dofx_nocache		;page not cached | OPTM
 		MOVE.L	fxplineblk-DB(A6),D0
 		CMP.L	fxcache_key-DB(A6),D0
 		BNE.S	.dofx_nocache		;miss | OPTM
+		MOVE.W	D5,D0
+		BNE.S	.dofx_hitpage
 		MOVEA.L	fxcache_ptr-DB(A6),A3	;hit | OPTM
 		MOVE.W	fxcache_adv-DB(A6),D6
+		BRA.S	.dofx_tracks
+		.dofx_hitpage:
+		ADD.W	D0,D0
+		ADD.W	D0,D0
+		LEA	fxcache_ptr-DB(A6),A0
+		MOVEA.L	0(A0,D0.W),A3		;hit, extra page | OPTM
+		MOVEQ	#2,D6			;extra pages: 2 bytes/track
 		BRA.S	.dofx_tracks
 		.dofx_nocache:
 	ENDC
@@ -1957,12 +2014,7 @@ DoFX:
 		MOVE.W	D5,D1
 		MOVE.W	fxplineblk+2-DB(A6),D2
 		MOVEA.L	A3,A0
-	IFEQ OPTM_UNROLL_TRACKS
-		BSR.S	GetCmdPointer
-	ENDC
-	IFNE OPTM_UNROLL_TRACKS
-		BSR.W	GetCmdPointer		;DoFX got longer | OPTM
-	ENDC
+		BSR.W	GetCmdPointer
 		MOVEA.L	A0,A3
 	IFNE OPTM_CACHE_ROW_PTRS
 		TST.W	D5
@@ -1970,9 +2022,12 @@ DoFX:
 		MOVE.L	fxplineblk-DB(A6),fxcache_key-DB(A6) ;fill cache | OPTM
 		MOVE.L	A3,fxcache_ptr-DB(A6)
 		MOVE.W	D6,fxcache_adv-DB(A6)
+		CLR.W	fxcache_top-DB(A6)
 		.dofx_tracks:
 	ENDC
 	IFNE OPTM_UNROLL_TRACKS
+		CMP.W	#4,playtracks-DB(A6)	;unrolled code is for 4 tracks only | OPTM
+		BNE.W	.dofx_fxloop
 		OPT_FXTRK	0			;unrolled | OPTM
 		OPT_FXTRK	1
 		OPT_FXTRK	2
@@ -1985,14 +2040,17 @@ DoFX:
 		OPT_UPDTRK	1
 		OPT_UPDTRK	2
 		OPT_UPDTRK	3
-		.dofx_stopl3:
 		RTS
+		.dofx_fxloop:
 	ENDC
-	IFEQ OPTM_UNROLL_TRACKS
 		MOVEQ	#0,D7			;cLEAr track count
 		LEA	trackdataptrs-DB(A6),A1
 		.dofx_loop2_1:
 		MOVEA.L	(A1)+,A5
+	IFNE OPTM_SKIP_EMPTY_FX*(1-PLAYMMD0)
+		MOVE.W	(A3),D4			;cmd+data (word aligned in MMD1/2)
+		BEQ.S	.dofx_lenD2_1		;00 00: no-op | OPTM
+	ENDC
 	IFNE OPTM_SKIP_EMPTY_FX
 		TST.B	trk_fxtype(A5)
 		BNE.S	.dofx_lenD2_1		;skip | OPTM
@@ -2024,16 +2082,11 @@ DoFX:
 		.dofx_lenD2_1:
 		ADDA.W	D6,A3			;next track...
 		ADDQ.W	#1,D7
-		CMP.W	numtracks-DB(A6),D7
+		CMP.W	playtracks-DB(A6),D7
 		BLT.S	.dofx_loop2_1
 		ADDQ.W	#1,D5
 		CMP.W	numpages-DB(A6),D5
-	IFNE OPTM_CACHE_ROW_PTRS
-		BLS.W	.dofx_loop2		;longer loop body | OPTM
-	ENDC
-	IFEQ OPTM_CACHE_ROW_PTRS
-		BLS.S	.dofx_loop2
-	ENDC
+		BLS.W	.dofx_loop2
 	; Loop 3: Updating audio hardware
 		MOVEQ	#0,D7			;cLEAr track count
 		LEA	trackdataptrs-DB(A6),A1
@@ -2050,11 +2103,10 @@ DoFX:
 		BSR.W	UpdatePerVol
 		.dofx_lenD3:
 		ADDQ.W	#1,D7
-		CMP.W	numtracks-DB(A6),D7
+		CMP.W	playtracks-DB(A6),D7
 		BLT.S	.dofx_loop3
 		.dofx_stopl3:
 		RTS
-	ENDC
 
 ; *******************************************************************
 ; GetCmdPointer: Return commAND pointer for track 0
@@ -2162,8 +2214,15 @@ GetNoteDataAddr:
 ; StoreBlockDims: Store block dimensions
 ; *******************************************************************
 ; args:		A0 = block ptr, A6 = DB
+; scratches:	D0, A0
 StoreBlockDims:
 		MOVE.L	(A0)+,numtracks-DB(A6)	;numtracks & lines
+		MOVE.W	numtracks-DB(A6),D0		;tracks beyond MAX_NUMTRACKS have no
+		CMP.W	#MAX_NUMTRACKS,D0		;struct in trackdataptrs: don't play
+		BLS.S	.Sbd_trkok		;them, only step over them (numtracks)
+		MOVEQ	#MAX_NUMTRACKS,D0
+		.Sbd_trkok:
+		MOVE.W	D0,playtracks-DB(A6)
 		TST.L	(A0)			;BlockInfo
 		BEQ.S	.Sbd_1page
 		MOVEA.L	(A0),A0
@@ -2182,6 +2241,11 @@ StoreBlkDimsMMD0:
 		MOVEQ	#0,D0
 		MOVE.B	(A0)+,D0			;numtracks
 		MOVE.W	D0,numtracks-DB(A6)
+		CMP.W	#MAX_NUMTRACKS,D0		;see StoreBlockDims
+		BLS.S	.Sbd0_trkok
+		MOVEQ	#MAX_NUMTRACKS,D0
+		.Sbd0_trkok:
+		MOVE.W	D0,playtracks-DB(A6)
 		MOVE.B	(A0),D0			;numlines
 		MOVE.W	D0,numlines-DB(A6)
 		RTS
@@ -2583,13 +2647,9 @@ UpdatePerVol:
 	IFNE SYNTH
 		MOVE.L	trk_synthptr(A5),D0
 		BEQ.S	.plr_upv_nosynth
-	IFEQ OPTM_UNROLL_TRACKS
 		MOVE.L	A1,-(SP)
-	ENDC
 		BSR.W	synth_start
-	IFEQ OPTM_UNROLL_TRACKS
 		MOVE.L	(SP)+,A1
-	ENDC
 	ENDC
 		.plr_upv_nosynth:
 		ADD.W	trk_vibrAdjust(A5),D5
@@ -2935,6 +2995,21 @@ _SetTempo:
 		ADDQ.B	#1,D1
 		MULU	D1,D0
 		MOVE.L	bpmdiv-DB(A6),D1
+	IFNE OPTM_BPM_TIMER
+	; -------- OPTM: 1 int per tick instead of 4 (3 of them did nothing).
+	; The 4x longer period fits the 16 bit timer if tempo*LPB >= 110.
+		CMP.W	#110,D0
+		BLO.S	.ST_bpmslow
+		ADD.L	D1,D1
+		ADD.L	D1,D1
+		ST	bpmcounter-DB(A6)		;< 0: every int is a tick | OPTM
+		BRA.S	.ST_bpmdiv
+		.ST_bpmslow:			;too slow: 4 ints per tick as before
+		TST.B	bpmcounter-DB(A6)
+		BPL.S	.ST_bpmdiv		;already counting | OPTM
+		MOVE.B	#4,bpmcounter-DB(A6)
+		.ST_bpmdiv:
+	ENDC
 		DIVU	D0,D1
 		BRA.S	.pushtempo
 	ENDC
@@ -2965,6 +3040,10 @@ _InitModule:
 		CMP.B	#'2',3(A0)		;MMD2?
 		BNE.S	.IM_mmD01
 		MOVE.W	msng_numtracks(A1),D1
+		CMP.W	#MAX_NUMTRACKS,D1		;no struct for the others
+		BLS.S	.IM_trkok
+		MOVEQ	#MAX_NUMTRACKS,D1
+		.IM_trkok:
 		SUBQ.W	#1,D1
 		MOVEA.L	msng_trkvoltbl(A1),A1
 		BRA.S	.IM_loop0
@@ -3451,6 +3530,7 @@ nxtnoclrln:	DC.B 0 ;/
 numtracks:	DC.W 0 ;\ DON'T SEPARATE
 numlines:		DC.W 0 ;/
 numpages:		DC.W 0
+playtracks:	DC.W 0		;min(numtracks, MAX_NUMTRACKS): tracks to play
 nextblockline:	DC.W 0
 rptline:		DC.W 0 ;\ DON'T SEPARATE
 rptcounter:	DC.W 0 ;/
@@ -3460,7 +3540,9 @@ bpmdiv:		DC.L 3546895/2
 fxplineblk:	DC.L 0		;for reading effects
 	IFNE OPTM_CACHE_ROW_PTRS
 fxcache_key:	DC.L -1		;block:line of cached cmd ptr | OPTM
-fxcache_ptr:	DC.L 0		;cached cmd pointer (page 0) | OPTM
+FXCACHE_PAGES	EQU 4		;page 0 + 3 extra pages | OPTM
+fxcache_ptr:	DS.L FXCACHE_PAGES	;cached cmd pointer of each page | OPTM
+fxcache_top:	DC.W 0		;highest page valid in fxcache_ptr | OPTM
 rowptr:		DC.L 0		;address of current row, track 0 | OPTM
 fxcache_adv:	DC.W 4		;cached track advance | OPTM
 	ENDC
@@ -3502,10 +3584,14 @@ MED_STEPSEQ_POS:	DC.W -1		; Pos of the step sequencer 0-15 | FIX for start=1
 	IFNE SHOW_RASTER_USAGE
 RASTER_FRAME_LINES	EQU 313		; PAL lines per frame (NTSC: 263)
 ; All values are rasterlines in 8.8 fixed point ($0180 = 1.5 lines)
-MED_RASTER_LAST:	DC.W 0		; last pass
-MED_RASTER_AVG:	DC.W 0		; moving average (~16 passes)
+MED_RASTER_LAST:	DC.W 0		; last frame
+MED_RASTER_AVG:	DC.W 0		; moving average (~16 frames)
 MED_RASTER_PEAK:	DC.W 0		; highest seen, clear it to reset
 MED_RASTER_T0:	DC.L 0		; VPOSR:VHPOSR at entry (internal)
+	IFNE CIAB
+MED_RASTER_SUM:	DC.W 0		; current frame so far (internal)
+MED_RASTER_TOD:	DC.W 0		; frame counter of SUM (internal)
+	ENDC
 	ENDC
 ; ##### KONEY MOD ######
 ; Fields in struct InstrExt (easier to access this way rather than

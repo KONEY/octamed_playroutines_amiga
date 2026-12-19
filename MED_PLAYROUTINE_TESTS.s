@@ -451,7 +451,7 @@ ViewBuffer:	DC.L SCREEN1
 	SECTION	"ChipData",DATA_C	;declared data that must be in chipmem
 *******************************************************************************
 
-MED_MODULE:	INCBIN "med/mammagamma_SPD.med"	;<<<<< MODULE NAME HERE!
+MED_MODULE:	INCBIN "med/mammagamma.med"	;<<<<< MODULE NAME HERE!
 	;IFNE	SPLIT_RELOCS
 _chipzero:	DC.L 0
 	;ENDC

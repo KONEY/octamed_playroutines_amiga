@@ -2,7 +2,7 @@
 
 Analysis of `med/MED_PlayRoutine.i`.
 
-The cycle counts are for a 7.09 MHz PAL 68000 (about 454 cycles per raster line, about 141,800 per frame), with the current settings (`SYNTH=1`, `VBLANK=1`, `INSTR_TRACKING=1`, `HOLD=0`). They are estimates from the instruction timing tables. Nothing has been measured on hardware or an emulator yet.
+The cycle counts are for a 7.09 MHz PAL 68000 (about 454 cycles per raster line, about 141,800 per frame), with the current settings (`SYNTH=1`, `VBLANK=1`, `INSTR_TRACKING=1`, `HOLD=0`). They are estimates from the instruction timing tables. For measured totals see [Measured results](#measured-results).
 
 ## 1. The DMA wait in `_Wait1line` is the biggest cost
 
@@ -68,7 +68,28 @@ Also check `trk_fxtype` before reading the command bytes. The `BGT.S` at `:1529`
 - **Multiplications in synths and vibrato** (`:655`, `:783`, `:1863`, `:1901`): if the memory can be spared, a 65×65-byte volume table (about 4 KB) and pre-scaled sine tables would replace them with lookups.
 - **Format checks:** if the demos only use MMD1 or only MMD2, make the `CMP.B #'2',3(A2)` checks (`:1010` and others) a compile-time choice.
 
+## 7. One CIA interrupt per tick in BPM mode
+
+In BPM mode `_SetTempo` ran the CIA timer 4x faster than the tick rate, and `bpmcounter` threw away 3 interrupts out of 4. At 153 BPM with 8 lines per beat that is 490 interrupts per second for 122 ticks. `OPTM_BPM_TIMER` uses the 4x longer period directly. It falls back to 4 interrupts per tick when the period doesn't fit the 16-bit timer (tempo x LPB below 110).
+
+## Measured results
+
+Raster lines per frame inside `_IntHandler`, whole song `9-BIT_Techno_STRIPPED.med` (MMD2, 122 ticks/s, CIA), on a simulated 7.09 MHz 68000 without bus contention. Not measured on hardware. `SHOW_RASTER_USAGE` itself is included (about 1 line).
+
+| Build | Lines per frame |
+|---|---|
+| `OPTM_GLOBAL=0` | 42.1 |
+| Optimizations 1-6 as first written, without 6a | 31.1 |
+| Current flags | 21.8 |
+
+Lines per frame lost by turning off a single flag (first 90 s): `OPTM_BPM_TIMER` 4.8, `OPTM_CACHE_ROW_PTRS` 3.0, `OPTM_SKIP_EMPTY_FX` 2.9, `OPTM_DMA_WAIT` 2.4, `OPTM_UNROLL_TRACKS` 2.0, `OPTM_NO_DIVU` 0.3, the others 0.1 or less.
+
+The DMA wait is the biggest cost of a tick where a note triggers, but this song has only about 7 of those per second, so it is a small part of the average. It still decides the peak.
+
 ## Bugs found along the way
+
+- **Blocks with more than `MAX_NUMTRACKS` tracks** (fixed): the loops ran over `numtracks`, past the end of `trackdataptrs`. With 5 tracks the "track struct" was at address 5, so the player wrote over the CPU exception vectors, and a 68000 stops with an address error. Now only the first `MAX_NUMTRACKS` tracks are played. Commands on the other tracks are ignored, including tempo and jumps.
+- **6a repeated notes** (fixed): the unrolled loops always read 4 tracks, so in a block with 2 tracks channels 2 and 3 played the next row. They are now used only when there are 4 tracks to play.
 
 - **Period clamp never applies** (`:790-792`): in `synth_start`, `MOVEQ #113,D1` should be `MOVEQ #113,D5`. As written, synth periods below 113 go straight to the hardware.
 - **`SKIP_TO_NEXT` aborts the loop** (`:1194`): `BRA.S DoPreFX` returns from the whole `DoPreFXLoop`, so the remaining tracks and pages are skipped and `trk_fxtype` is never set. This only matters when `SKIP_TO_NEXT` is enabled.
