@@ -278,7 +278,7 @@ _PlayNote:	;D7(w) = trk #, D1 = note #, D3(w) = instr # A3 = ADDr of instr
 		ADD.W	D3,D3
 		MOVE.L	0(A0,D3.W),D5		;get ADDress of instrument
 	IFNE CHECK
-		BEQ.W	pnote_RTS			; NO!!!
+		BEQ.W	.pnote_RTS			; NO!!!
 	ENDC
 	; -------- ADD TRANSPOSE -------------------------------------------------
 		.inmem:
@@ -314,7 +314,7 @@ _PlayNote:	;D7(w) = trk #, D1 = note #, D3(w) = instr # A3 = ADDr of instr
 	; -------- SET SOME AMIGA-CHANNEL PARAMETERS -----------------------------
 	IFNE CHECK
 		CMP.W	#4,D7			;track > 3???
-		BGE.W	pnote_RTS			;no Amiga instruments here!!!
+		BGE.W	.pnote_RTS			;no Amiga instruments here!!!
 	ENDC
 	; hANDle decay (for tracks 0 - 3 only!!)
 	IFNE HOLD
@@ -789,7 +789,7 @@ synth_start:
 		ADD.W	trk_perchg(A5),D5
 		CMP.W	#113,D5			;overflow??
 		BGE.S	.Synth_pern2h
-		MOVEQ	#113,D1
+		MOVEQ	#113,D5			;clamp period (was D1: never applied)
 		.Synth_pern2h:
 		MOVE.L	(SP)+,A3
 		RTS
@@ -1208,6 +1208,14 @@ DoPreFXLoop:
 		.plr_loop1_1:
 		MOVEA.L	(A1)+,A5
 		CLR.B	trk_fxtype(A5)
+	IFNE SKIP_TO_NEXT
+		BTST	#6,$BFE001		;IF LMB		| KONEY
+		BNE.S	.noskip
+		MOVEQ	#$0F,D0			;MOCK A F00 CMD	| KONEY
+		MOVEQ	#0,D4			;TO SKIP TO NEXT	| KONEY
+		BRA.S	.doprefx_mmD0maskd	;BLOCK IN SEQ	| KONEY
+		.noskip:
+	ENDC
 		MOVE.B	(A3),D0			;commAND #
 		BEQ.S	.plr_loop1_end
 		MOVEQ	#0,D4
@@ -1219,14 +1227,6 @@ DoPreFXLoop:
 		BRA.S	.doprefx_mmD0maskd
 		.doprefx_mmD12mask:
 	ENDC
-	IFNE SKIP_TO_NEXT
-		BTST	#6,$BFE001		;IF LMB		| KONEY
-		BNE.S	.doprefx_mmD0maskd
-		MOVE.W	#$0F,D0			;MOCK A F00 CMD	| KONEY
-		MOVE.B	#0,D4			;TO SKIP TO NEXT	| KONEY
-		BRA.S	DoPreFX			;BLOCK IN SEQ	| KONEY
-	ENDC
-
 		AND.W	#$1F,D0
 		.doprefx_mmD0maskd:
 		BSR.S	DoPreFX
