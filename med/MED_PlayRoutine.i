@@ -2561,7 +2561,7 @@ _AudioInit:
 		MOVEQ	#-1,D0
 		JSR	-$14a(A6)			;AllocSignal()
 		TST.B	D0
-		BMI.W	initerr
+		BMI.W	.initerr
 		MOVE.B	D0,sigbitnum-DB(A4)
 		;+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+ prepare IORequest
 		LEA	allocport-DB(A4),A1
@@ -2585,7 +2585,7 @@ _AudioInit:
 		MOVEA.L	4.W,A6
 		JSR	-$1bc(A6)			;OpenDevice()
 		TST.B	D0
-		BNE.W	initerr
+		BNE.W	.initerr
 		ST	audiodevopen-DB(A4)
 		;+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+ open cia resource
 		MOVEQ	#3,D2
@@ -2740,7 +2740,7 @@ allocreq:		DC.L 0,0
 		DC.W 0		;io_CommAND
 		DC.B 0,0		;io_Flags, io_ErROR
 		DC.W 0		;ioa_AllocKey
-		DC.L sttempo	;ioa_Data
+		DC.L _SetTempo\.Sttempo	;ioa_Data
 		DC.L 1		;ioa_Length
 		DC.W 0,0,0	;ioa_Period, Volume, Cycles
 		DC.W 0,0,0,0,0,0,0,0,0,0 ;ioa_WriteMsg
