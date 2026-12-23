@@ -2,11 +2,11 @@
 ; The less features you include, the faster and shorter the play-routine  will be.
 
 AUDDEV		EQU	0	;1 = allocate channels using audio.device
-SYNTH		EQU	1	;1 = include synth-sound handler
+SYNTH		EQU	0	;1 = include synth-sound handler
 CHECK		EQU	0	;1 = do range checkings (track, sample in mem etc.)
-RELVOL		EQU	1	;1 = include relative volume handling code
+RELVOL		EQU	0	;1 = include relative volume handling code
 IFFMOCT		EQU	0	;1 = play IFF multi-octave samples/ExtSamples correctly
-HOLD		EQU	1	;1 = handle hold/decay
+HOLD		EQU	0	;1 = handle hold/decay
 PLAYMMD0 		EQU	0	;1 = play old MMD0 modules
 
 ; #### KONEY ####
@@ -23,24 +23,38 @@ SHOW_RASTER_USAGE	EQU	1	; Measure rasterlines used per frame by _IntHandler (MED
 ; #### KONEY ####
 
 ; #### OPTM ####
-OPTM_GLOBAL	EQU	0	; Master switch: 0 = all OPTM_ off | 1 = use values below
+OPTM_GLOBAL	EQU	1	; Master switch: 0 = all OPTM_ off | 1 = use values below
 ; Speed optimizations for plain 68000, see OPTIMIZINGS.MD for details.
 ; Every OPTM_ flag below is multiplied by OPTM_GLOBAL, so 0 = all
 ; optimizations off (original code), 1 = each flag uses its own value.
 ; Set a single flag's value to 0 to exclude only that one.
 
-OPTM_DMA_WAIT	EQU	OPTM_GLOBAL*1	; 1. DMA wait mode: 0 = original | 1 = fixed lines | 2 = split
-OPTM_DMA_WAIT_LINES	EQU	2		; Lines to wait (typ. 2-5, tune by ear)
+OPTM_DMA_WAIT	EQU	OPTM_GLOBAL*1	; 1. DMA wait mode: 0 = original | 1 = raster lines | 2 = split
+OPTM_DMA_WAIT_LINES	EQU	1		; Safety lines (1-100) added to the waits below, 1 is enough
 					; _Wait1line/_StartDMA, by far the biggest cost. The original loop counts
 					; beam position changes, not time: on 68000 ~27 lines busy-waited (SYNTH=1)
 					; on every tick where a note triggers, under 1 line on fast CPUs (maybe the
 					; cause of the README Vampire pitch bug).
 					; 0 = original busy-wait
-					; 1 = wait a fixed time in rasterlines (VHPOSR), same on every CPU
+					; 1 = wait in rasterlines (VHPOSR), same time on every CPU
 					; 2 = no second wait: DMA on at end of tick N, loop ptr/len written at tick
 					;	N+1 (a one-shot sample shorter than one tick may replay its start once)
 					; In modes 1/2 the first wait is timed from the DMA stop, so the processing
-					; done since then overlaps it.
+					; done since then overlaps it. Its length depends on the period of the
+					; stopped notes: Paula first plays the current word (2 sample periods,
+					; ~2 lines for a high note, ~7 for a low one) and a channel started
+					; before that does not restart, the note is lost.
+OPTM_DMA_IRQWAIT	EQU	OPTM_GLOBAL*1	; 9. Mode 1: 2nd wait polls Paula's AUDx int. requests (INTREQR) instead of lines
+					; Paula raises AUDx in INTREQ when it has copied AUDxLC/LEN after DMA on
+					; (HRM, audio interrupts; INTENA not needed): the bits of the restarted
+					; channels are cleared just AFTER DMA on (it also raises an old, still
+					; pending loop end), then polled. ~0.5 line instead of 1-2 lines. Timeout
+					; = the fixed wait (an audio int. handler could clear the bits).
+					; No effect with OPTM_DMA_WAIT 0 or 2.
+					; Set 0 if your program uses audio interrupts (INTENA AUD0-3).
+OPTM_DMA_QUICKOFF	EQU	OPTM_GLOBAL*1	; 9. Mode 1: quick inline test of the 1st wait (DMA off time)
+					; One SUB.L of the two VPOSR:VHPOSR values tells if the channels stopped
+					; long enough ago (the usual case), else the exact wait in _DMAWaitOff.
 
 OPTM_CACHE_ROW_PTRS	EQU	OPTM_GLOBAL*1	; 2. Compute once per row what only changes once per row
 					; DoFX calls GetBlockAddr/StoreBlockDims/GetCmdPointer (with MULU) on every
@@ -50,8 +64,9 @@ OPTM_CACHE_ROW_PTRS	EQU	OPTM_GLOBAL*1	; 2. Compute once per row what only change
 					; (MULU by numtracks is kept: with 4 tracks it is already ~40 cycles.)
 
 OPTM_NO_DIVU	EQU	OPTM_GLOBAL*1	; 3. Remove DIVU (~140 cycles) from per-tick effects
-					; Arpeggio DIVU #3 -> modulo-3 table, retrigger 1F -> per-track countdown,
-					; triplets FF4/FF5 -> tempo2/3 from a division table.
+					; Arpeggio DIVU #3 -> modulo-3 table, triplets FF4/FF5 -> tempo2/3 from
+					; a division table. (Retrigger 1F keeps its DIVU: it is rare, and a
+					; countdown is not exact with 1F on two command pages of one track.)
 
 OPTM_SKIP_EMPTY_FX	EQU	OPTM_GLOBAL*1	; 4. Skip empty effect slots before dispatching ChannelFX
 					; An empty slot costs ~80 cycles (~320/tick for 4 tracks): test trk_fxtype
@@ -92,38 +107,77 @@ OPTM_BPM_TIMER	EQU	OPTM_GLOBAL*1	; 7. One CIA interrupt per tick in BPM mode (CI
 					; out of 4. The cost of those (plus exec's dispatch) is gone, the tempo is
 					; the same. Below tempo*LPB = 110 the period doesn't fit the 16 bit timer:
 					; 4 ints per tick are used as before. No effect in SPD (non BPM) mode.
+OPTM_FAST_DOFX	EQU	OPTM_GLOBAL*1	; 12. DoFX fast path for 4 tracks, every tick (needs 6a and 2)
+					; Hold/fade tested inline (HoldAndFade only called when a hold counts
+					; or a fade runs), UpdatePerVol inlined with fixed register addresses,
+					; period/vol adjusts cleared only when set, ST tempvol only when not
+					; $FF, no dead trk_fxtype tests (HOLD=1). The conditions (4 tracks,
+					; page 0 cached) are checked only on row ticks and after _PlayModule
+					; (dofx_dirty); else the old loops run. Same register writes.
+OPTM_VOL_TABLE	EQU	OPTM_GLOBAL*1	; 12. RELVOL: track volume from a 512 byte table instead of MULU
+					; Built by _InitModule from trk_trackvol (vol 0-127, tracks 0-3).
+					; Used by OPTM_FAST_DOFX; volumes 128-255 still use MULU.
+OPTM_RASTER_INLINE	EQU	OPTM_GLOBAL*1	; 12. SHOW_RASTER_USAGE: monitor end inlined, DB-relative
+					; Same computation and window (entry to exit read; the entry MOVE is
+					; 4 cycles shorter), DB-relative, no BSR/RTS: ~60 cycles less per int.
+OPTM_ROW_CURSOR	EQU	OPTM_GLOBAL*1	; 11. Row pointer computed once, block dims stored once per block
+					; AdvSngPtr already computes the next row address (hold check): keep it
+					; (+ block:line key) and the next row tick skips GetNoteDataAddr's
+					; GetBlockAddr/StoreBlockDims/MULU. Same block, next line: row + stride
+					; (no MULU). Hold check unrolled for 4 tracks. Extra command pages: from
+					; the page table kept by StoreBlockDims (no GetBlockAddr/GetCmdPointer).
+					; MMD1/MMD2 only (MMD0 blocks use the original code).
+OPTM_RDTRK_FAST	EQU	OPTM_GLOBAL*1	; 11. Faster note reading (unrolled 4-track code, OPTM_UNROLL_TRACKS)
+					; hold/decay/finetune/outputdev of each instrument packed in a 504 byte
+					; table built by _InitModule: one MOVE.L + one MOVE.B instead of four
+					; byte copies; soffset/miscflags/currnote written with one MOVE.L.
+OPTM_PREFX_FAST	EQU	OPTM_GLOBAL*1	; 11. Cheaper DoPreFXLoop (unrolled 4-track code)
+					; Empty command slots: no LEA/ADDA, fixed offsets per page type, track
+					; count checked once; DoPreFX sets trk_fxtype itself (no OR per call);
+					; volume 0C decimal from a 128 byte table instead of MULU #10.
+OPTM_NOTE_TABLE	EQU	OPTM_GLOBAL*1	; 10. _PlayNote: per-instrument precalculated note table
+					; _PlayModule precalculates for each sample and hybrid instrument what a
+					; note writes (ac_ptr/ac_len, loop ptr/len): a note does a few table reads
+					; instead of the address, stereo, repeat/replen and flags work (~0.7 lines
+					; per sample note, ~1 line per hybrid note). Synth notes also skip the
+					; type checks and handleSynthnote's clears are done with long writes.
+					; Stereo, multi-octave, sample offset (cmd 19), MIDI notes and
+					; tracks >= 4 use the normal code. Memory: 1008 bytes (63 * 16) at DB.
+					; VOL_TABLE, RDTRK_FAST and NOTE_TABLE build tables when a module starts:
+					; if instruments, samples or track volumes change at run time, call
+					; _PlayModule again.
 					; #### OPTM ####
 
 ;****** Timing control ******
-VBLANK		EQU	0	;1 = use VBlank interrupt (when absolutely necessary)
-CIAB		EQU	1	;1 = use CIA timers (default)
-; Please use CIAB whenever possible to avoid problems with variable
-; VBlank speeds and to allow the use of command F01 - FF0 (set tempo)
-; If both are set to 0, the timing is left for you (never set both to 1!!),
-; then you just call _IntHandler for each timing pulse.
-; ======
-; If you need vertical blanking timing, you can set VBLANK to 1 and CIAB to 0.
-; In normal use this is not recommended (because of the 16 % difference in
-; playing speed with NTSC and PAL Amigas), but if tight synchronization to
-; vertical blanking (e.g. in most demos/games) is required, VBLANK can be
-; used.
-; For VBlank timing, the song has to be composed with primary tempo of about
-; 33. The primary tempo cannot be changed with command F. Only the secondary
-; tempo control can be used (command 9).
-;============================================================================
+VBLANK		EQU	0		;1 = use VBlank interrupt (when absolutely necessary)
+CIAB		EQU	1		;1 = use CIA timers (default)
+					; Please use CIAB whenever possible to avoid problems with variable
+					; VBlank speeds and to allow the use of command F01 - FF0 (set tempo)
+					; If both are set to 0, the timing is left for you (never set both to 1!!),
+					; then you just call _IntHandler for each timing pulse.
+					; ======
+					; If you need vertical blanking timing, you can set VBLANK to 1 and CIAB to 0.
+					; In normal use this is not recommended (because of the 16 % difference in
+					; playing speed with NTSC and PAL Amigas), but if tight synchronization to
+					; vertical blanking (e.g. in most demos/games) is required, VBLANK can be
+					; used.
+					; For VBlank timing, the song has to be composed with primary tempo of about
+					; 33. The primary tempo cannot be changed with command F. Only the secondary
+					; tempo control can be used (command 9).
+					;============================================================================
 
-;If you are making a demo/game with only a single tune you'd like to
-;incorporate in the code (like "easyplayer.a" of MED V3), set the following
-;flag to 1. This requires an assembler with INCBIN (or equivalent) directive.
-;You have to insert the module name to the INCBIN statement (located near the
-;end of this file, on line 2052).
+					;If you are making a demo/game with only a single tune you'd like to
+					;incorporate in the code (like "easyplayer.a" of MED V3), set the following
+					;flag to 1. This requires an assembler with INCBIN (or equivalent) directive.
+					;You have to insert the module name to the INCBIN statement (located near the
+					;end of this file, on line 2052).
 EASY		EQU	1
-;Call _startmusic to play the music, and _endmusic to stop it (before
-;exiting). Note: don't call _startmusic twice!! This would cause the module
-;to be relocated twice (= Guru). If you need to stop and continue playing,
-;don't use the EASY routines, use PlayModule/StopPlayer... instead.
-;============================================================================
-; The MMD structure offsets
+					;Call _startmusic to play the music, and _endmusic to stop it (before
+					;exiting). Note: don't call _startmusic twice!! This would cause the module
+					;to be relocated twice (= Guru). If you need to stop and continue playing,
+					;don't use the EASY routines, use PlayModule/StopPlayer... instead.
+					;============================================================================
+					; The MMD structure offsets
 mmd_id		EQU	0
 mmd_modlen	EQU	4
 mmd_songinfo	EQU	8
@@ -179,7 +233,8 @@ T03SZ		EQU	106
 T415SZ		EQU	22
 ;offset of trk_audioaddr
 TAAOFFS		EQU	24
-TTMPVOLOFFS	EQU	102
+;offset of trk_tempvol (was 102: the first tick after loading had volume 0 and a wrong period)
+TTMPVOLOFFS	EQU	101
 
 ; Maximum number of tracks allowed. If you don't need this much tracks,
 ; you can decrease the number to save some space. (Be sure that the

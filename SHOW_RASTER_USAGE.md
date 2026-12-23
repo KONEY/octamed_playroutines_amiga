@@ -17,7 +17,7 @@ For example, if red reaches the third tick after zero, the last frame took about
 
 ## How it works
 
-1. **Measuring:** `_IntHandler` saves the beam position (`$DFF004`) on entry and reads it again on exit. `_RasterUsageEnd` (`med/MED_PlayRoutine.i`) subtracts the two, correcting for a wrap past the end of the frame. With `VBLANK=1`, this happens once per frame.
+1. **Measuring:** `_IntHandler` saves the beam position (`$DFF004`) on entry and reads it again on exit. `_RasterUsageEnd` (`med/MED_PlayRoutine.i`, inlined at the exit when `OPTM_RASTER_INLINE` is set) subtracts the two, correcting for a wrap past the end of the frame. With `VBLANK=1`, this happens once per frame.
    With `CIAB=1` the number of calls per frame depends on the tempo, so they are added up, and the total is closed when the vsync counter (CIA-A TOD, `$BFE801`) changes. Before this, the bars showed single calls: in BPM mode 3 calls out of 4 were empty and pulled LAST and AVG close to zero, whatever the real load was.
 2. **Storing:** it updates three variables, all in 8.8 fixed point, so `$0180` means 1.5 lines:
    - `MED_RASTER_LAST`: last frame
@@ -39,4 +39,4 @@ For example, if red reaches the third tick after zero, the last frame took about
 1. Build with `OPTM_GLOBAL` set to 0 and note the yellow and orange bars.
 2. Rebuild with `OPTM_GLOBAL` set to 1 and compare the same part of the song.
 
-Orange should show the DMA wait change most clearly: [OPTIMIZINGS.MD](OPTIMIZINGS.MD) estimates that wait at about 27 lines whenever a note triggers.
+Orange shows the spikes, the frames where a row with new notes lands. [OPTIMIZINGS.MD](OPTIMIZINGS.MD) explains where they come from and lists simulated values for `9-BIT_Techno_STRIPPED.med` to compare with: average 42 lines and worst frame 96 lines with `OPTM_GLOBAL` set to 0, against 14.8 and 38.3 with the current flags.
